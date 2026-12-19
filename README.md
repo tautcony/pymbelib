@@ -48,6 +48,19 @@ print(len(result.samples))  # 160 int16 PCM samples @ 8 kHz
 print(result.c0_errors, result.total_errors, result.status)
 ```
 
+### Decoder options
+
+All four stateful AMBE and IMBE decoders accept these options.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `uvquality` | `3` | Controls unvoiced synthesis quality (1–64). |
+| `seed` | `None` | An integer seed makes noise generation reproducible. |
+| `phase_correction` | `True` | Blends neighboring voiced harmonic phases when at least eight harmonics are present. |
+
+Use `Ambe2400Decoder(phase_correction=False)` to synthesize directly from
+accumulated phases. This keyword-only setting survives `reset()`.
+
 ### Decoding AMBE+2 (DMR / P25 Phase 2 / NXDN / YSF)
 
 ```python
@@ -135,6 +148,76 @@ ruff check src tests
 ruff format --check src tests
 python -m mypy src tests
 ```
+
+### Decoder benchmarks
+
+After installing the checkout with `pip install -e ".[dev]"`, run:
+
+```bash
+python tests/benchmark_decode.py --json /tmp/pymbelib.json
+python tests/benchmark_decode.py --codec ambe2450 --rounds 9 --cycles 25
+```
+
+Each codec uses four fixed synthetic voice frames with different harmonic
+counts. The benchmark compares int16 decoding of payload bits (`data`),
+hard-decision frames (`hard`) and soft-decision frames (`soft`) with phase
+correction on and off. Each round starts with a fresh seeded decoder.
+Input preparation and one warmup cycle are excluded from timing.
+
+The default run reports the median of five rounds of 40 consecutive frames.
+`us/frame` is the average time per frame within a round. A realtime factor
+of 1x means 50 frames/s (20 ms of audio per frame). JSON includes each
+round's timing, Python version and platform. Compare runs on the same idle
+machine with the same interpreter and options. These synthetic inputs do
+not measure worst-case latency or error recovery. CI runs one short cycle
+to check that all cases execute without enforcing timing thresholds.
+
+### Regression checks and profiling
+
+Save a baseline before changing the decoder. Run the same command with a
+different output path after the change, then compare median time per frame.
+
+```bash
+python tests/benchmark_decode.py --json /tmp/before.json
+# Repeat after changing the implementation.
+python tests/benchmark_decode.py --json /tmp/after.json
+python tests/compare_benchmarks.py /tmp/before.json /tmp/after.json --fail-above 10
+```
+
+Positive values indicate slower decoding. The optional limit above exits
+with status 1 if any case takes more than 10% longer. Mismatched Python
+versions, platforms, round counts, frame counts or case sets are rejected.
+Use identical benchmark inputs on the same host and repeat noisy results.
+
+```bash
+python tests/benchmark_ecc.py --words 200 --rounds 5
+python -m cProfile -o /tmp/imbe.prof tests/benchmark_decode.py --codec imbe7200
+python -c "import pstats; pstats.Stats('/tmp/imbe.prof').strip_dirs().sort_stats('tottime').print_stats(15)"
+```
+
+ECC results are median microseconds per codeword for clean and single-bit
+error cases. The flipped data bit has reliability 32 and all others have
+reliability 255. Use profiling to identify hotspots. Instrumentation adds
+overhead, so collect baseline timings separately.
+
+### Recorded D-STAR speech
+
+Supply consecutive 9-byte D-STAR voice frames, optionally prefixed with
+the four ASCII bytes `AMBE`. A sample is the
+[DStarGateway English announcement file](https://github.com/g4klx/DStarGateway/blob/03b16eaac33afcbff691edc3cbc64af5f589f9c7/Data/en_GB.ambe).
+The checkout includes this [test fixture](tests/data/README.md). Pass a path
+to use a different recording. Python distributions exclude the fixture.
+
+```bash
+python tests/benchmark_dstar.py
+python tests/benchmark_dstar.py --drop-every 50
+```
+
+Replay includes the first frame and excludes disk I/O. It reports per-frame
+median, p95, maximum, frames exceeding 20 ms and decoder status counts.
+The second command replaces the last four frames of each 50-frame block
+with high-error payloads to exercise repeat, mute and recovery. These
+substitutions bypass channel decoding and affect throughput.
 
 ## License
 

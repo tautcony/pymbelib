@@ -5,6 +5,22 @@ All notable changes to `pymbelib` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- All stateful AMBE and IMBE decoders now accept `phase_correction=False` to
+  disable neighboring-harmonic phase correction. Correction remains enabled
+  by default, and each decoder retains its setting across resets.
+- Added decoder and ECC benchmarks, D-STAR replay and JSON timing comparisons.
+
+### Performance
+
+- Skip soft-decision cost tables for matching codewords and build weighted
+  byte costs incrementally for damaged inputs.
+- Precompute active synthesis window taps and phase weights, and streamline
+  int16 PCM conversion.
+
 ## [0.2.0] - 2026-12-18
 
 Updated with reference to [`mbelib-neo`](https://github.com/arancormonk/mbelib-neo) **v2.6.15**.

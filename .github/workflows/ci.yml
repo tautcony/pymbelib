@@ -36,3 +36,9 @@ jobs:
 
       - name: Run pytest
         run: pytest -v
+
+      - name: Smoke-test decoder benchmarks
+        if: matrix.python-version == '3.12'
+        run: |
+          python tests/benchmark_decode.py --cycles 1 --rounds 1
+          python tests/benchmark_ecc.py --words 1 --rounds 1

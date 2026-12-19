@@ -24,6 +24,7 @@ from pymbelib.ecc import (
     soft_bits_from_hard,
     soft_bits_from_llr,
 )
+from pymbelib.ecc.soft import _byte_costs, _soft_search
 
 
 def test_hamming1511_corrects_every_single_bit_position() -> None:
@@ -168,3 +169,23 @@ def test_soft_ecc_recovers_beyond_hard_radius() -> None:
     fixed_g23, diffs_g23 = golay2312_soft(soft_g23)
     assert fixed_g23[11:23] == g23[11:23]
     assert diffs_g23 == 3
+
+
+@pytest.mark.parametrize("width", [0, 7, 8])
+def test_byte_costs_match_weighted_distance(width: int) -> None:
+    weights = [0, 1, 255, 18, 49, 0, 100, 247][:width]
+    for received in range(1 << width):
+        assert _byte_costs(received, weights) == [
+            sum(w for bit, w in enumerate(weights) if (received ^ candidate) & (1 << bit))
+            for candidate in range(1 << width)
+        ]
+
+
+@pytest.mark.parametrize("width", [15, 23, 24])
+def test_soft_search_tie_order(width: int) -> None:
+    codebook = (1, 2, 1 << (width - 1))
+    seed = codebook[-1]
+    bits = soft_bits_from_hard([0] * width)
+    assert _soft_search(0, seed, bits, codebook, width) == seed
+    bits[0] = bits[1] = SoftBit(0, 0)
+    assert _soft_search(0, seed, bits, codebook, width) == codebook[0]

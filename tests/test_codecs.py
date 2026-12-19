@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import math
 import random
+
+import pytest
 
 from pymbelib import (
     Ambe2400Decoder,
@@ -27,6 +30,7 @@ from pymbelib import (
 )
 from pymbelib.ambe.ambe2400_const import AMBE_PLUS_DG, AMBE_PLUS_LMPRBL
 from pymbelib.ambe.ambe2450_const import AMBE_L_TABLE, AMBE_LMPRBL, AMBE_W0_TABLE
+from pymbelib.core.common import BaseMbeDecoder
 
 
 def _set_bits(vec: list[int], indices: tuple[int, ...], value: int) -> None:
@@ -204,8 +208,9 @@ def test_imbe7200_and_imbe7100_roundtrip_and_soft_decode() -> None:
     assert len(sres7100.samples) == 160
 
 
-def test_error_repeat_and_mute_behavior() -> None:
-    dec = Ambe2450Decoder(seed=5)
+@pytest.mark.parametrize("enabled", [True, False])
+def test_error_repeat_and_mute_behavior(enabled: bool) -> None:
+    dec = Ambe2450Decoder(seed=5, phase_correction=enabled)
     voice_d = [0] * 49
     _set_bits(voice_d, (0, 1, 2, 3, 37, 38, 39), 25)
     dec.decode_data(voice_d)
@@ -217,3 +222,47 @@ def test_error_repeat_and_mute_behavior() -> None:
         statuses.append(st)
     assert "R" in statuses[0]
     assert "M" in statuses[-1]
+    dec.decode_data(voice_d)
+    assert dec.prev_mp_enhanced.phase_correction is enabled
+
+
+@pytest.mark.parametrize(
+    ("decoder_type", "pack", "width", "payload"),
+    [
+        (Ambe2400Decoder, pack_ambe3600x2400_frame, 49, 0x1D4059F58D106),
+        (Ambe2450Decoder, pack_ambe3600x2450_frame, 49, 0xCAFC473B99C1),
+        (Imbe7100x4400Decoder, pack_imbe7100x4400_frame, 88, 0xB27B8F5AD2542F5B845062),
+        (Imbe7200x4400Decoder, pack_imbe7200x4400_frame, 88, 0xB27B8F5AD2542F5B845062),
+    ],
+)
+def test_phase_correction_is_per_decoder_and_survives_reset(
+    decoder_type: type[BaseMbeDecoder],
+    pack: Callable[[list[int]], list[list[int]]],
+    width: int,
+    payload: int,
+) -> None:
+    bits = [int(bit) for bit in f"{payload:0{width}b}"]
+    frame = pack(bits)
+    soft = [soft_bits_from_hard(row, 255) for row in frame]
+    default = decoder_type(seed=52)
+    enabled = decoder_type(seed=52, phase_correction=True)
+    plain = decoder_type(seed=52, phase_correction=False)
+    decoders = (default, enabled, plain)
+    for _ in range(2):
+        original, corrected, raw = [d.decode_data(bits) for d in decoders]
+        assert original == corrected
+        assert raw.samples != corrected.samples
+        state = enabled.prev_mp_enhanced
+        assert state.PHIl[1 : state.L + 1] != state.PSIl[1 : state.L + 1]
+        hard_results = [d.decode_frame(frame) for d in decoders]
+        assert hard_results[0] == hard_results[1]
+        assert hard_results[2].samples != hard_results[1].samples
+        soft_results = [d.decode_soft_frame_f(soft) for d in decoders]
+        assert soft_results[0] == soft_results[1]
+        assert soft_results[2].samples != soft_results[1].samples
+        state = plain.prev_mp_enhanced
+        assert state.PHIl[1 : state.L + 1] == state.PSIl[1 : state.L + 1]
+        for decoder in decoders:
+            decoder.reset()
+            for buffer in (decoder.cur_mp, decoder.prev_mp, decoder.prev_mp_enhanced):
+                assert buffer.phase_correction is (decoder is not plain)

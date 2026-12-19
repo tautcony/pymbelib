@@ -204,11 +204,18 @@ class BaseMbeDecoder:
     _soft_frame_processor_f: Callable[..., DecodedFrameFloat]
     _data_processor_f: Callable[..., DecodedDataFloat]
 
-    def __init__(self, uvquality: int = 3, seed: int | None = None) -> None:
+    def __init__(
+        self, uvquality: int = 3, seed: int | None = None, *, phase_correction: bool = True
+    ) -> None:
+        """Set unvoiced synthesis quality, optional random seed and phase correction.
+
+        Set phase_correction=False to use accumulated harmonic phases directly.
+        The setting persists across reset() and error recovery.
+        """
         self.uvquality = uvquality
         self.rng = random.Random(seed) if seed is not None else None
         self.cur_mp = MbeParms()
-        self.prev_mp = MbeParms()
+        self.prev_mp = MbeParms(phase_correction=phase_correction)
         self.prev_mp_enhanced = MbeParms()
         self.reset()
 

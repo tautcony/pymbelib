@@ -32,6 +32,7 @@ class MbeParms:
     swn: int = 0
     tone_phase: int = 0
     tone_phase2: int = 0
+    phase_correction: bool = True
 
     @property
     def repeat(self) -> int:
@@ -58,7 +59,7 @@ def init_mbe_parms(
     prev_mp: MbeParms,
     prev_mp_enhanced: MbeParms,
 ) -> None:
-    """Initialize all three vocoder state buffers to mbelib-neo defaults."""
+    """Reset signal state in all buffers, preserving phase correction from prev_mp."""
     prev_mp.w0 = 0.09278
     prev_mp.L = 30
     prev_mp.K = 10
@@ -101,6 +102,7 @@ def copy_mbe_parms(src: MbeParms, dst: MbeParms) -> None:
     dst.swn = src.swn
     dst.tone_phase = src.tone_phase
     dst.tone_phase2 = src.tone_phase2
+    dst.phase_correction = src.phase_correction
 
 
 def move_mbe_parms(cur_mp: MbeParms, prev_mp: MbeParms) -> None:

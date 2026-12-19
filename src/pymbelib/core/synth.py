@@ -20,6 +20,12 @@ _PHASE_KERNEL_HALF_LEN: int = 19
 _PHASE_KERNEL_SCALE: float = 0.44
 _PHASE_KERNEL_EXTRAP: float = 0.72
 _PHASE_MIN_MAG: float = 1e-6
+_PHASE_WEIGHTS = tuple(_PHASE_KERNEL_EXTRAP**d for d in range(_PHASE_KERNEL_HALF_LEN + 1))
+
+# Skip zero window taps and reuse the sample offsets in each harmonic.
+_CURRENT_WINDOW = tuple((n, float(n), WS[n]) for n in range(160) if WS[n])
+_PREVIOUS_WINDOW = tuple((n, float(n), WS[n + 160]) for n in range(160) if WS[n + 160])
+_VOICED_WINDOW = tuple((n, t - 160.0, w) for n, t, w in _CURRENT_WINDOW)
 
 
 def synthesize_silence_f() -> list[float]:
@@ -61,7 +67,7 @@ def _unvoiced_noise(rng: random.Random | None) -> float:
 
 
 def _regenerate_voiced_phases(cur_mp: MbeParms, prev_mp: MbeParms) -> None:
-    """Compute harmonic phases ``PHIl`` / ``PSIl`` with mbelib-neo phase regeneration."""
+    """Accumulate phases in PSIl and optionally blend neighboring voiced phases in PHIl."""
     L = cur_mp.L
     w0 = cur_mp.w0
     prev_w0 = prev_mp.w0
@@ -71,7 +77,7 @@ def _regenerate_voiced_phases(cur_mp: MbeParms, prev_mp: MbeParms) -> None:
         cur_mp.PSIl[l] = prev_mp.PSIl[l] + (w0 + prev_w0) * l * 80.0
         cur_mp.PHIl[l] = cur_mp.PSIl[l]
 
-    if L >= 8:
+    if cur_mp.phase_correction and L >= 8:
         for l in range(1, L + 1):
             if not cur_mp.Vl[l] or Ml[l] <= _PHASE_MIN_MAG:
                 continue
@@ -82,7 +88,7 @@ def _regenerate_voiced_phases(cur_mp: MbeParms, prev_mp: MbeParms) -> None:
             for k in range(lo, hi + 1):
                 if cur_mp.Vl[k] and Ml[k] > _PHASE_MIN_MAG:
                     dist = abs(l - k)
-                    w = (_PHASE_KERNEL_EXTRAP**dist) * Ml[k]
+                    w = _PHASE_WEIGHTS[dist] * Ml[k]
                     phi = cur_mp.PSIl[k]
                     acc_re += w * math.cos(phi)
                     acc_im += w * math.sin(phi)
@@ -130,6 +136,8 @@ def synthesize_speech_f(
 
     out = [0.0] * 160
 
+    cos = math.cos
+    interpolate = abs(w0 - prev_w0) < 0.1 * w0
     max_L = max(L, prev_L)
     two_pi = 2.0 * math.pi
     for l in range(1, max_L + 1):
@@ -142,30 +150,26 @@ def synthesize_speech_f(
         c_m = Ml[l] if cur_voiced else 0.0
         p_m = prev_Ml[l] if prev_voiced else 0.0
 
-        if cur_voiced and prev_voiced and abs(w0 - prev_w0) < 0.1 * w0:
+        if cur_voiced and prev_voiced and interpolate:
             d_m = (c_m - p_m) / 160.0
-            d_w = (w0 - prev_w0) * l / 160.0
+            half_dw = 0.5 * ((w0 - prev_w0) * l / 160.0)
             base_w = prev_w0 * l
             phi0 = prev_PHIl[l]
             for n in range(160):
                 amp = p_m + d_m * n
-                phase = phi0 + (base_w + 0.5 * d_w * n) * n
-                out[n] += amp * math.cos(phase)
+                phase = phi0 + (base_w + half_dw * n) * n
+                out[n] += amp * cos(phase)
         else:
             if prev_voiced:
                 pw0l = prev_w0 * l
                 p_phi = prev_PHIl[l]
-                for n in range(160):
-                    w = WS[n + 160]
-                    if w != 0.0:
-                        out[n] += w * p_m * math.cos(p_phi + pw0l * n)
+                for n, t, w in _PREVIOUS_WINDOW:
+                    out[n] += w * p_m * cos(p_phi + pw0l * t)
             if cur_voiced:
                 cw0l = w0 * l
                 c_phi = PHIl[l]
-                for n in range(160):
-                    w = WS[n]
-                    if w != 0.0:
-                        out[n] += w * c_m * math.cos(c_phi + cw0l * (n - 160))
+                for n, t, w in _VOICED_WINDOW:
+                    out[n] += w * c_m * cos(c_phi + cw0l * t)
 
     uv_scale = 1.0 / math.sqrt(uvquality)
     for l in range(1, L + 1):
@@ -176,10 +180,8 @@ def synthesize_speech_f(
                 if freq <= 0.0 or freq >= math.pi:
                     continue
                 rand_phase = _unvoiced_noise(rng) * two_pi
-                for n in range(160):
-                    w = WS[n]
-                    if w != 0.0:
-                        out[n] += w * amp * math.cos(rand_phase + freq * n)
+                for n, t, w in _CURRENT_WINDOW:
+                    out[n] += w * amp * cos(rand_phase + freq * t)
 
     for l in range(1, prev_L + 1):
         if prev_Vl[l] == 0 and prev_Ml[l] > 0.0 and (prev_w0 * l) < math.pi:
@@ -189,10 +191,8 @@ def synthesize_speech_f(
                 if freq <= 0.0 or freq >= math.pi:
                     continue
                 rand_phase = _unvoiced_noise(rng) * two_pi
-                for n in range(160):
-                    w = WS[n + 160]
-                    if w != 0.0:
-                        out[n] += w * amp * math.cos(rand_phase + freq * n)
+                for n, t, w in _PREVIOUS_WINDOW:
+                    out[n] += w * amp * cos(rand_phase + freq * t)
 
     inv_seven = 1.0 / 7.0
     clip_lim = MBE_FLOAT_MAX_HEADROOM

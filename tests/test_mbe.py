@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import math
 
+import pytest
+
 from pymbelib import (
     HIGH_BAND_GAIN_AMBE,
     HIGH_BAND_GAIN_IMBE,
@@ -34,6 +36,7 @@ from pymbelib import (
     synthesize_tone_f,
     update_error_stats,
 )
+from pymbelib.core.synth import _PHASE_MIN_MAG, _regenerate_voiced_phases
 
 
 def test_version_and_parms_aliases() -> None:
@@ -160,3 +163,24 @@ def test_process_result_formatting() -> None:
         flags=ProcessFlag.REPEAT | ProcessFlag.MUTE,
     )
     assert format_process_result(res) == "MR==="
+
+
+@pytest.mark.parametrize(("count", "enabled"), [(7, True), (8, False), (8, True)])
+def test_voiced_phase_correction_thresholds(count: int, enabled: bool) -> None:
+    prev = MbeParms(w0=0.01)
+    cur = MbeParms(L=count, w0=0.015, phase_correction=enabled)
+    for l in range(1, count + 1):
+        prev.PSIl[l] = 0.25
+        cur.Vl[l] = 1
+        cur.Ml[l] = 1.0
+    cur.Vl[3] = 0
+    cur.Ml[4] = _PHASE_MIN_MAG
+
+    _regenerate_voiced_phases(cur, prev)
+
+    for l in range(1, count + 1):
+        assert cur.PSIl[l] == pytest.approx(0.25 + 2 * l)
+        if not enabled or count < 8 or l in (3, 4):
+            assert cur.PHIl[l] == cur.PSIl[l]
+    if enabled and count >= 8:
+        assert cur.PHIl[1] != cur.PSIl[1]

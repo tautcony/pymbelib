@@ -73,41 +73,22 @@ def soft_bits_from_llr(llrs: Sequence[float]) -> list[SoftBit]:
     return [soft_bit_from_llr(v) for v in llrs]
 
 
-def _byte_cost_tables(
-    received: int, weights: Sequence[int], width: int
-) -> tuple[list[int], list[int], list[int]]:
-    """Precompute 3x256 lookup tables mapping byte XOR diffs to weighted costs."""
-    t0 = [0] * 256
-    t1 = [0] * 256
-    t2 = [0] * 256
-    for b in range(8):
-        if b < width:
-            w = weights[b]
-            rbit = (received >> b) & 1
-            for val in range(256):
-                if ((val >> b) & 1) != rbit:
-                    t0[val] += w
-        b1 = b + 8
-        if b1 < width:
-            w = weights[b1]
-            rbit = (received >> b1) & 1
-            for val in range(256):
-                if ((val >> b) & 1) != rbit:
-                    t1[val] += w
-        b2 = b + 16
-        if b2 < width:
-            w = weights[b2]
-            rbit = (received >> b2) & 1
-            for val in range(256):
-                if ((val >> b) & 1) != rbit:
-                    t2[val] += w
-    return t0, t1, t2
+def _byte_costs(received: int, weights: Sequence[int]) -> list[int]:
+    """Build costs indexed by candidate byte, doubling the table for each bit."""
+    costs = [0]
+    for bit, weight in enumerate(weights):
+        flipped = [cost + weight for cost in costs]
+        if received & (1 << bit):
+            costs = flipped + costs
+        else:
+            costs.extend(flipped)
+    return costs
 
 
 def _soft_search(
     received: int,
     hard_seed: int,
-    weights: Sequence[int],
+    bits: Sequence[SoftBit],
     codebook: tuple[int, ...],
     width: int,
 ) -> int:
@@ -116,7 +97,13 @@ def _soft_search(
     Ties are broken in favor of ``hard_seed``, then lowest codebook index,
     matching ``mbelib-neo`` ``mbe_ecc_soft_search``.
     """
-    t0, t1, t2 = _byte_cost_tables(received, weights, width)
+    if received == hard_seed:
+        return hard_seed
+
+    weights = [sb.reliability for sb in bits[:width]]
+    t0 = _byte_costs(received, weights[:8])
+    t1 = _byte_costs(received >> 8, weights[8:16])
+    t2 = _byte_costs(received >> 16, weights[16:width])
     best_word = hard_seed
     best_cost = t0[hard_seed & 0xFF] + t1[(hard_seed >> 8) & 0xFF] + t2[hard_seed >> 16]
     if best_cost == 0:
@@ -148,8 +135,7 @@ def golay2312_soft(in_bits: Sequence[SoftBit]) -> tuple[list[int], int]:
     hard_seed = GOLAY2312_CODEBOOK[hard_data]
 
     received = _pack_lsb_bits(hard_in, 23)
-    weights = [sb.reliability for sb in in_bits[:23]]
-    best = _soft_search(received, hard_seed, weights, GOLAY2312_CODEBOOK, 23)
+    best = _soft_search(received, hard_seed, in_bits, GOLAY2312_CODEBOOK, 23)
 
     data_mask = 0x7FF800
     diffs = ((best ^ received) & data_mask).bit_count()
@@ -172,8 +158,7 @@ def golay2412_soft(in_bits: Sequence[SoftBit]) -> tuple[list[int], int]:
     hard_seed = GOLAY2412_CODEBOOK[hard_data]
 
     received = _pack_lsb_bits([sb.bit for sb in in_bits[:24]], 24)
-    weights = [sb.reliability for sb in in_bits[:24]]
-    best = _soft_search(received, hard_seed, weights, GOLAY2412_CODEBOOK, 24)
+    best = _soft_search(received, hard_seed, in_bits, GOLAY2412_CODEBOOK, 24)
 
     data_mask = 0xFFF000
     diffs = ((best ^ received) & data_mask).bit_count()
@@ -195,8 +180,7 @@ def _hamming1511_soft(
     hard_seed = codebook[hard_data]
 
     received = _pack_lsb_bits(hard_in, 15)
-    weights = [sb.reliability for sb in in_bits[:15]]
-    best = _soft_search(received, hard_seed, weights, codebook, 15)
+    best = _soft_search(received, hard_seed, in_bits, codebook, 15)
 
     diffs = (best ^ received).bit_count()
     return _unpack_lsb_bits(best, 15), diffs

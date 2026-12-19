@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 import math
 
-_SHORT_HEADROOM_LIMIT: float = 32767.0 * 0.95
+_SHORT_HEADROOM_LIMIT = 32767.0 * 0.95
+_FLOAT_LIMIT = _SHORT_HEADROOM_LIMIT / 7.0
 
 
 def float_to_short(float_buf: Sequence[float]) -> list[int]:
@@ -14,19 +15,13 @@ def float_to_short(float_buf: Sequence[float]) -> list[int]:
     NaN maps to ``0``; values are multiplied by ``7.0``, clamped to
     ``[-31128.65, 31128.65]`` (``±32767 * 0.95``), and truncated toward zero.
     """
-    limit = _SHORT_HEADROOM_LIMIT
-    out: list[int] = []
-    for sample in float_buf:
-        if math.isnan(sample):
-            out.append(0)
-            continue
-        scaled = sample * 7.0
-        if scaled > limit:
-            scaled = limit
-        elif scaled < -limit:
-            scaled = -limit
-        out.append(int(scaled))
-    return out
+    limit = _FLOAT_LIMIT
+    lower = -limit
+    peak = int(_SHORT_HEADROOM_LIMIT)
+    return [
+        0 if math.isnan(x) else peak if x >= limit else -peak if x <= lower else int(x * 7.0)
+        for x in float_buf
+    ]
 
 
 def float_to_short_nearest(float_buf: Sequence[float]) -> list[int]:
