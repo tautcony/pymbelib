@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import random
+
 import pytest
 
 from pymbelib.ecc import (
@@ -24,7 +26,47 @@ from pymbelib.ecc import (
     soft_bits_from_hard,
     soft_bits_from_llr,
 )
-from pymbelib.ecc.soft import _byte_costs, _soft_search
+from pymbelib.ecc.const import (
+    GOLAY2312_CODEBOOK,
+    GOLAY2412_CODEBOOK,
+    HAMMING_CODEBOOK,
+    IMBE7100X4400_HAMMING_CODEBOOK,
+)
+from pymbelib.ecc.soft import (
+    _GOLAY2312_MIN_DIST,
+    _GOLAY2412_MIN_DIST,
+    _HAMMING1511_MIN_DIST,
+    _byte_costs,
+    _soft_search,
+)
+
+
+def _reference_soft_search(
+    received: int,
+    hard_seed: int,
+    bits: list[SoftBit],
+    codebook: tuple[int, ...],
+    width: int,
+) -> int:
+    """Exhaustive weighted-distance search matching hard_seed then index tie order."""
+    weights = [sb.reliability for sb in bits[:width]]
+
+    def _cost(cw: int) -> int:
+        diff = received ^ cw
+        total = 0
+        for i in range(width):
+            if diff & (1 << i):
+                total += weights[i]
+        return total
+
+    best_word = hard_seed
+    best_cost = _cost(hard_seed)
+    for cw in codebook:
+        cost = _cost(cw)
+        if cost < best_cost:
+            best_cost = cost
+            best_word = cw
+    return best_word
 
 
 def test_hamming1511_corrects_every_single_bit_position() -> None:
@@ -65,12 +107,10 @@ def test_golay2312_and_check_golay_block() -> None:
     data = [1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 1, 0]
     cw = golay2312_encode(data)
 
-    # 0 errors
     out, errs = golay2312(cw)
     assert errs == 0
     assert out[11:23] == cw[11:23]
 
-    # 3 errors in data bits
     corrupted = list(cw)
     for pos in (11, 15, 22):
         corrupted[pos] ^= 1
@@ -78,7 +118,6 @@ def test_golay2312_and_check_golay_block() -> None:
     assert errs == 3
     assert out[11:23] == cw[11:23]
 
-    # Integer check_golay_block returns 12-bit data word
     block = sum((b & 1) << i for i, b in enumerate(corrupted))
     expected_data = sum((b & 1) << (11 - idx) for idx, b in enumerate(data))
     assert check_golay_block(block) == expected_data
@@ -88,14 +127,12 @@ def test_golay2412_detects_4bit_errors() -> None:
     data = [1, 0, 1, 0, 1, 1, 0, 0, 1, 0, 1, 1]
     cw = golay2412_encode(data)
 
-    # Clean codeword has even parity
     assert sum(cw) % 2 == 0
     out, data_errs, uncorrectable = golay2412(cw)
     assert data_errs == 0
     assert uncorrectable is False
     assert out[12:24] == cw[12:24]
 
-    # 3-bit error in inner Golay(23,12) -> correctable
     c3 = list(cw)
     for pos in (1, 12, 23):
         c3[pos] ^= 1
@@ -104,7 +141,6 @@ def test_golay2412_detects_4bit_errors() -> None:
     assert uncorrectable is False
     assert out[12:24] == cw[12:24]
 
-    # 4-bit error (3 inner + bit 0, or 4 inner) -> detected as uncorrectable
     c4 = list(cw)
     for pos in (0, 1, 12, 23):
         c4[pos] ^= 1
@@ -132,7 +168,6 @@ def test_soft_bit_helpers_and_validation() -> None:
 
 
 def test_soft_ecc_recovers_beyond_hard_radius() -> None:
-    # Hamming(15,11): 2 flipped bits with low reliability (erased) recovered by soft search.
     h_data = [1, 0, 0, 1, 1, 0, 1, 1, 0, 0, 1]
     h_cw = hamming1511_encode(h_data)
     soft_h = soft_bits_from_hard(h_cw, reliability=255)
@@ -142,7 +177,6 @@ def test_soft_ecc_recovers_beyond_hard_radius() -> None:
     assert fixed_h == h_cw
     assert diffs_h == 2
 
-    # ProVoice Hamming(15,11) soft recovery
     p_cw = imbe7100x4400_hamming1511_encode(h_data)
     soft_p = soft_bits_from_hard(p_cw, reliability=255)
     soft_p[6] = SoftBit(p_cw[6] ^ 1, 2)
@@ -151,7 +185,6 @@ def test_soft_ecc_recovers_beyond_hard_radius() -> None:
     assert fixed_p == p_cw
     assert diffs_p == 2
 
-    # Golay(24,12): 4 flipped bits with low reliability recovered by soft search.
     g_data = [1, 1, 0, 0, 1, 0, 1, 1, 0, 1, 0, 1]
     g24 = golay2412_encode(g_data)
     soft_g24 = soft_bits_from_hard(g24, reliability=255)
@@ -159,9 +192,8 @@ def test_soft_ecc_recovers_beyond_hard_radius() -> None:
         soft_g24[pos] = SoftBit(g24[pos] ^ 1, 4)
     fixed_g24, diffs_g24 = golay2412_soft(soft_g24)
     assert fixed_g24 == g24
-    assert diffs_g24 == 2  # only bits 14 and 22 are in data_mask (12..23)
+    assert diffs_g24 == 2
 
-    # Golay(23,12): 4 low-reliability flips recovered
     g23 = golay2312_encode(g_data)
     soft_g23 = soft_bits_from_hard(g23, reliability=255)
     for pos in (2, 11, 15, 20):
@@ -189,3 +221,78 @@ def test_soft_search_tie_order(width: int) -> None:
     assert _soft_search(0, seed, bits, codebook, width) == seed
     bits[0] = bits[1] = SoftBit(0, 0)
     assert _soft_search(0, seed, bits, codebook, width) == codebook[0]
+
+
+@pytest.mark.parametrize(
+    ("codebook", "width", "min_dist"),
+    [
+        (GOLAY2312_CODEBOOK, 23, _GOLAY2312_MIN_DIST),
+        (GOLAY2412_CODEBOOK, 24, _GOLAY2412_MIN_DIST),
+        (HAMMING_CODEBOOK, 15, _HAMMING1511_MIN_DIST),
+        (IMBE7100X4400_HAMMING_CODEBOOK, 15, _HAMMING1511_MIN_DIST),
+    ],
+)
+def test_codebook_min_distance_verified(
+    codebook: tuple[int, ...], width: int, min_dist: int
+) -> None:
+    assert codebook[0] == 0
+    assert min(cw.bit_count() for cw in codebook if cw != 0) == min_dist
+    assert max(cw.bit_length() for cw in codebook) <= width
+
+
+@pytest.mark.parametrize(
+    ("codebook", "width", "min_dist"),
+    [
+        (GOLAY2312_CODEBOOK, 23, _GOLAY2312_MIN_DIST),
+        (GOLAY2412_CODEBOOK, 24, _GOLAY2412_MIN_DIST),
+        (HAMMING_CODEBOOK, 15, _HAMMING1511_MIN_DIST),
+        (IMBE7100X4400_HAMMING_CODEBOOK, 15, _HAMMING1511_MIN_DIST),
+    ],
+)
+def test_soft_search_matches_reference_random_and_edge_cases(
+    codebook: tuple[int, ...], width: int, min_dist: int
+) -> None:
+    rng = random.Random(2026)
+    seed_cw = codebook[17]
+    # All-erasure and uniform single-bit flips across every position
+    all_erased = [SoftBit((seed_cw >> i) & 1, 0) for i in range(width)]
+    assert _soft_search(seed_cw, seed_cw, all_erased, codebook, width, min_dist) == seed_cw
+    for pos in range(width):
+        rec = seed_cw ^ (1 << pos)
+        bits = [SoftBit((rec >> i) & 1, 255) for i in range(width)]
+        bits[pos] = SoftBit((rec >> pos) & 1, 32)
+        expected = _reference_soft_search(rec, seed_cw, bits, codebook, width)
+        assert _soft_search(rec, seed_cw, bits, codebook, width, min_dist) == expected
+        # Error bit erased
+        bits[pos] = SoftBit((rec >> pos) & 1, 0)
+        expected = _reference_soft_search(rec, seed_cw, bits, codebook, width)
+        assert _soft_search(rec, seed_cw, bits, codebook, width, min_dist) == expected
+
+    # 1,000 fixed-seed randomized cases spanning weights, flips, and seeds
+    mask = (1 << width) - 1
+    for _ in range(1000):
+        hs = codebook[rng.randrange(len(codebook))]
+        rec = (hs ^ (rng.getrandbits(width) & rng.getrandbits(width))) & mask
+        mode = rng.randrange(4)
+        if mode == 0:
+            bits = [SoftBit((rec >> i) & 1, rng.randrange(0, 256)) for i in range(width)]
+        elif mode == 1:
+            # Uniform reliability
+            rel = rng.choice((0, 1, 32, 128, 255))
+            bits = [SoftBit((rec >> i) & 1, rel) for i in range(width)]
+        elif mode == 2:
+            # Heavy errors beyond hard correction radius with low confidence
+            bits = [SoftBit((rec >> i) & 1, 200) for i in range(width)]
+            for _ in range(rng.randint(1, 5)):
+                p = rng.randrange(width)
+                rec ^= 1 << p
+                bits[p] = SoftBit((rec >> p) & 1, rng.randrange(0, 40))
+        else:
+            # Sparse zero weights
+            bits = [
+                SoftBit((rec >> i) & 1, 0 if rng.random() < 0.25 else rng.randrange(1, 256))
+                for i in range(width)
+            ]
+        expected = _reference_soft_search(rec, hs, bits, codebook, width)
+        actual = _soft_search(rec, hs, bits, codebook, width, min_dist)
+        assert actual == expected

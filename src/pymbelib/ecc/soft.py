@@ -24,6 +24,11 @@ from .hard import (
     golay2312,
 )
 
+# Verified minimum Hamming distances of the bundled linear codebooks.
+_GOLAY2312_MIN_DIST = 7
+_GOLAY2412_MIN_DIST = 8
+_HAMMING1511_MIN_DIST = 3
+
 
 @dataclass(frozen=True, slots=True)
 class SoftBit:
@@ -91,26 +96,49 @@ def _soft_search(
     bits: Sequence[SoftBit],
     codebook: tuple[int, ...],
     width: int,
+    min_distance: int = 0,
 ) -> int:
     """Exact minimum-weight codebook search seeded by the hard decision.
 
     Ties are broken in favor of ``hard_seed``, then lowest codebook index,
-    matching ``mbelib-neo`` ``mbe_ecc_soft_search``.
+    matching ``mbelib-neo`` ``mbe_ecc_soft_search``. When ``min_distance > 0``
+    is provided for a verified codebook, uses the triangle-inequality lower
+    bound to skip the full codebook scan whenever no other codeword can beat
+    ``hard_seed``.
     """
     if received == hard_seed:
         return hard_seed
 
+    # Sum only the weights of bits where hard_seed differs from received.
+    diff = received ^ hard_seed
+    best_cost = 0
+    diff_count = 0
+    while diff:
+        lsb = diff & -diff
+        best_cost += bits[lsb.bit_length() - 1].reliability
+        diff ^= lsb
+        diff_count += 1
+    if best_cost == 0:
+        return hard_seed
+
     weights = [sb.reliability for sb in bits[:width]]
+    if min_distance > 0 and diff_count < min_distance:
+        need = min_distance - diff_count
+        if best_cost <= sum(sorted(weights)[:need]):
+            return hard_seed
+
     t0 = _byte_costs(received, weights[:8])
     t1 = _byte_costs(received >> 8, weights[8:16])
     t2 = _byte_costs(received >> 16, weights[16:width])
     best_word = hard_seed
-    best_cost = t0[hard_seed & 0xFF] + t1[(hard_seed >> 8) & 0xFF] + t2[hard_seed >> 16]
-    if best_cost == 0:
-        return best_word
-
     for cw in codebook:
-        cost = t0[cw & 0xFF] + t1[(cw >> 8) & 0xFF] + t2[cw >> 16]
+        cost = t0[cw & 0xFF]
+        if cost >= best_cost:
+            continue
+        cost += t1[(cw >> 8) & 0xFF]
+        if cost >= best_cost:
+            continue
+        cost += t2[cw >> 16]
         if cost < best_cost:
             best_cost = cost
             best_word = cw
@@ -135,7 +163,7 @@ def golay2312_soft(in_bits: Sequence[SoftBit]) -> tuple[list[int], int]:
     hard_seed = GOLAY2312_CODEBOOK[hard_data]
 
     received = _pack_lsb_bits(hard_in, 23)
-    best = _soft_search(received, hard_seed, in_bits, GOLAY2312_CODEBOOK, 23)
+    best = _soft_search(received, hard_seed, in_bits, GOLAY2312_CODEBOOK, 23, _GOLAY2312_MIN_DIST)
 
     data_mask = 0x7FF800
     diffs = ((best ^ received) & data_mask).bit_count()
@@ -158,7 +186,7 @@ def golay2412_soft(in_bits: Sequence[SoftBit]) -> tuple[list[int], int]:
     hard_seed = GOLAY2412_CODEBOOK[hard_data]
 
     received = _pack_lsb_bits([sb.bit for sb in in_bits[:24]], 24)
-    best = _soft_search(received, hard_seed, in_bits, GOLAY2412_CODEBOOK, 24)
+    best = _soft_search(received, hard_seed, in_bits, GOLAY2412_CODEBOOK, 24, _GOLAY2412_MIN_DIST)
 
     data_mask = 0xFFF000
     diffs = ((best ^ received) & data_mask).bit_count()
@@ -180,7 +208,7 @@ def _hamming1511_soft(
     hard_seed = codebook[hard_data]
 
     received = _pack_lsb_bits(hard_in, 15)
-    best = _soft_search(received, hard_seed, in_bits, codebook, 15)
+    best = _soft_search(received, hard_seed, in_bits, codebook, 15, _HAMMING1511_MIN_DIST)
 
     diffs = (best ^ received).bit_count()
     return _unpack_lsb_bits(best, 15), diffs
