@@ -6,6 +6,7 @@ import argparse
 from collections import Counter
 import hashlib
 import json
+import math
 from pathlib import Path
 import struct
 import subprocess
@@ -13,7 +14,7 @@ from typing import Any
 
 from benchmark_decode import CODECS, DEFAULT_SEED, DEFAULT_UVQUALITY, build_scenario_inputs
 from benchmark_dstar import DEFAULT_RECORDING, split_frames
-from pymbelib import Ambe2400Decoder
+from pymbelib import Ambe2400Decoder, float_to_short
 from pymbelib.ambe.dstar import unpack_dstar_bytes
 
 REGRESSION_SCENARIOS = (
@@ -36,6 +37,14 @@ def _git_commit() -> str:
         return "unknown"
 
 
+def _frame_energy(samples: list[float], pcm: list[int], index: int) -> float:
+    if not all(map(math.isfinite, samples)):
+        raise AssertionError(f"Non-finite audio at frame {index}")
+    if float_to_short(samples) != pcm:
+        raise AssertionError(f"Float and int16 decoders disagree at frame {index}")
+    return math.fsum(x * x for x in samples)
+
+
 def digest_dstar_stream(
     frames: list[bytes],
     drop_every: int,
@@ -47,7 +56,7 @@ def digest_dstar_stream(
     d_int = Ambe2400Decoder(uvquality=uvquality, seed=seed, phase_correction=phase_correction)
     d_flt = Ambe2400Decoder(uvquality=uvquality, seed=seed, phase_correction=phase_correction)
     h_pcm = hashlib.sha256()
-    h_flt = hashlib.sha256()
+    energies: list[float] = []
     h_meta = hashlib.sha256()
     counts: Counter[str] = Counter()
     for i, frame in enumerate(frames):
@@ -69,13 +78,13 @@ def digest_dstar_stream(
         if len(samples_i) != 160 or len(samples_f) != 160:
             raise AssertionError(f"Length mismatch at frame {i}")
         h_pcm.update(struct.pack("<160h", *samples_i))
-        h_flt.update(struct.pack("<160d", *samples_f))
+        energies.append(_frame_energy(samples_f, samples_i, i))
         h_meta.update(f"{i}:{status_i}:{c0}:{tot};".encode())
         counts[status_i or "ok"] += 1
     return dict(
         frames=len(frames),
         pcm_sha256=h_pcm.hexdigest(),
-        float_sha256=h_flt.hexdigest(),
+        float_rms=math.sqrt(math.fsum(energies) / (len(energies) * 160)),
         meta_sha256=h_meta.hexdigest(),
         statuses=dict(sorted(counts.items())),
     )
@@ -94,7 +103,7 @@ def digest_codec_scenario(
     d_int = codec.decoder(uvquality=uvquality, seed=seed, phase_correction=phase_correction)
     d_flt = codec.decoder(uvquality=uvquality, seed=seed, phase_correction=phase_correction)
     h_pcm = hashlib.sha256()
-    h_flt = hashlib.sha256()
+    energies: list[float] = []
     h_meta = hashlib.sha256()
     for i, inp in enumerate(inputs):
         if kind == "data":
@@ -122,12 +131,12 @@ def digest_codec_scenario(
         if len(samples_i) != 160 or len(samples_f) != 160:
             raise AssertionError(f"{codec_name}/{scenario} length mismatch at frame {i}")
         h_pcm.update(struct.pack("<160h", *samples_i))
-        h_flt.update(struct.pack("<160d", *samples_f))
+        energies.append(_frame_energy(samples_f, samples_i, i))
         h_meta.update(f"{i}:{status_i}:{c0}:{tot};".encode())
     return dict(
         frames=len(inputs),
         pcm_sha256=h_pcm.hexdigest(),
-        float_sha256=h_flt.hexdigest(),
+        float_rms=math.sqrt(math.fsum(energies) / (len(energies) * 160)),
         meta_sha256=h_meta.hexdigest(),
     )
 

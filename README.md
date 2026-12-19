@@ -226,7 +226,7 @@ substitutions bypass channel decoding and affect throughput.
 python tests/benchmark_decode.py --rounds 1 --cycles 1 --codec ambe2400
 # Full paired run (schema v2 JSON)
 python tests/benchmark_decode.py --rounds 9 --cycles 25 --json /tmp/candidate.json
-# Full numerical regression against B0 SHA-256 digests
+# Check exact PCM and status digests, plus floating-point RMS against B0
 python -m pytest -v tests/test_decode_regression.py
 # Memory & allocation benchmark (short check vs full 10,000-frame run)
 python tests/benchmark_memory.py --instances 1 4 --frames 200 --sample-every 50 --json /tmp/mem.json
