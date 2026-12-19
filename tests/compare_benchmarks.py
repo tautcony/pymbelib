@@ -9,11 +9,20 @@ from pathlib import Path
 from typing import Any
 
 
+def _schema_version(report: dict[str, Any]) -> int:
+    return int(report.get("schema", 1))
+
+
 def measurements(report: dict[str, Any]) -> dict[str, float]:
-    values = {}
+    values: dict[str, float] = {}
+    schema = _schema_version(report)
     for row in report["results"]:
         phase = "on" if row["phase_correction"] else "off"
-        key = f"{row['codec']}/{row['input']}/{phase}"
+        if schema >= 2:
+            scenario = row["scenario"]
+            key = f"{row['codec']}/{scenario}/{phase}"
+        else:
+            key = f"{row['codec']}/{row['input']}/{phase}"
         us = float(row["median_us"])
         if key in values or not isfinite(us) or us <= 0:
             raise ValueError(f"Duplicate or invalid measurement: {key}")
@@ -23,13 +32,45 @@ def measurements(report: dict[str, Any]) -> dict[str, float]:
     return values
 
 
+def _check_input_digests(before: dict[str, Any], after: dict[str, Any]) -> None:
+    if _schema_version(before) < 2:
+        return
+
+    def _digests(report: dict[str, Any]) -> dict[str, str]:
+        return {
+            f"{row['codec']}/{row['scenario']}/{'on' if row['phase_correction'] else 'off'}": str(
+                row.get("input_digest", "")
+            )
+            for row in report["results"]
+        }
+
+    old_d = _digests(before)
+    new_d = _digests(after)
+    for key, digest in old_d.items():
+        if key in new_d and digest != new_d[key]:
+            raise ValueError(f"Input digest mismatch for {key}: {digest} vs {new_d[key]}")
+
+
 def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, float]:
-    for field in ("python", "platform", "rounds", "frames_per_round"):
+    before_schema = _schema_version(before)
+    after_schema = _schema_version(after)
+    if before_schema != after_schema:
+        raise ValueError(
+            f"Incompatible report schema: {before_schema} vs {after_schema}; "
+            "re-collect both reports with the same benchmark script"
+        )
+    fields: tuple[str, ...] = ("python", "platform", "rounds", "frames_per_round")
+    if before_schema >= 2:
+        fields = (*fields, "seed", "uvquality")
+    for field in fields:
         if before[field] != after[field]:
             raise ValueError(f"Incompatible {field}: {before[field]} vs {after[field]}")
     old, new = measurements(before), measurements(after)
     if old.keys() != new.keys():
-        raise ValueError("Different benchmark cases")
+        missing = sorted(old.keys() - new.keys())
+        extra = sorted(new.keys() - old.keys())
+        raise ValueError(f"Different benchmark cases (missing={missing}, extra={extra})")
+    _check_input_digests(before, after)
     return {key: (new[key] - us) * 100 / us for key, us in old.items()}
 
 
@@ -44,12 +85,13 @@ def main() -> None:
         parser.error("limit must be finite and nonnegative")
     try:
         changes = compare(
-            json.loads(args.baseline.read_text()), json.loads(args.candidate.read_text())
+            json.loads(args.baseline.read_text(encoding="utf-8")),
+            json.loads(args.candidate.read_text(encoding="utf-8")),
         )
     except (OSError, ValueError, KeyError, TypeError) as exc:
         parser.error(str(exc))
     for case, change in sorted(changes.items(), key=lambda item: -item[1]):
-        print(f"{case:24} {change:+8.2f}%")
+        print(f"{case:36} {change:+8.2f}%")
     if limit is not None and max(changes.values()) > limit:
         raise SystemExit(1)
 
