@@ -219,6 +219,24 @@ The second command replaces the last four frames of each 50-frame block
 with high-error payloads to exercise repeat, mute and recovery. These
 substitutions bypass channel decoding and affect throughput.
 
+### Noisy-channel, regression, and memory benchmarks
+
+```bash
+# Short smoke run including noisy-channel scenarios
+python tests/benchmark_decode.py --rounds 1 --cycles 1 --codec ambe2400
+# Full paired run (schema v2 JSON)
+python tests/benchmark_decode.py --rounds 9 --cycles 25 --json /tmp/candidate.json
+# Full numerical regression against B0 SHA-256 digests
+python -m pytest -v tests/test_decode_regression.py
+# Memory & allocation benchmark (short check vs full 10,000-frame run)
+python tests/benchmark_memory.py --instances 1 4 --frames 200 --sample-every 50 --json /tmp/mem.json
+python tests/benchmark_memory.py --instances 1 4 16 --frames 10000 --sample-every 1000 --json /tmp/mem_full.json
+```
+
+`tests/benchmark_memory.py` uses Python's stdlib `tracemalloc` and `gc`, so
+reported figures cover traceable Python allocations only and snapshot diffs
+represent net live bytes rather than cumulative per-frame allocations.
+
 ## License
 
 Licensed under **GPL-3.0-or-later** (see [`LICENSE`](LICENSE))

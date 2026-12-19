@@ -1,0 +1,118 @@
+name: Performance Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      baseline_ref:
+        description: Baseline Git ref or SHA
+        required: false
+        default: 65e870f9bf1118ecd88e8ca1884c4bae44b514ef
+      candidate_ref:
+        description: Candidate Git ref or SHA
+        required: false
+        default: main
+      fail_above:
+        description: Optional max allowed slowdown percent (empty = advisory only)
+        required: false
+        default: ""
+  schedule:
+    - cron: "0 3 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out candidate
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.candidate_ref || github.sha }}
+          path: candidate
+          fetch-depth: 0
+
+      - name: Check out baseline
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.baseline_ref || '65e870f9bf1118ecd88e8ca1884c4bae44b514ef' }}
+          path: baseline
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dev dependencies (without editable install)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pytest ruff mypy
+
+      - name: Record resolved commits and prepare report directory
+        id: meta
+        run: |
+          mkdir -p reports
+          BASE_SHA=$(git -C baseline rev-parse HEAD)
+          CAND_SHA=$(git -C candidate rev-parse HEAD)
+          echo "baseline_sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
+          echo "candidate_sha=$CAND_SHA" >> "$GITHUB_OUTPUT"
+          echo "Baseline: $BASE_SHA" > reports/meta.txt
+          echo "Candidate: $CAND_SHA" >> reports/meta.txt
+          python -c "import platform; print(platform.python_version(), platform.platform())" >> reports/meta.txt
+
+      - name: Run candidate correctness & numerical regression tests
+        env:
+          PYTHONPATH: candidate/src
+          CI: "true"
+        run: |
+          python -m pytest -v candidate/tests/test_benchmarks.py candidate/tests/test_decode_regression.py candidate/tests/test_ecc.py candidate/tests/test_mbe.py
+
+      - name: Benchmark baseline (isolated process)
+        env:
+          PYTHONPATH: baseline/src
+        run: |
+          python candidate/tests/benchmark_decode.py --rounds 5 --cycles 25 --json reports/baseline_decode.json
+          python candidate/tests/benchmark_ecc.py --rounds 5 --words 200 --json reports/baseline_ecc.json
+          python candidate/tests/benchmark_dstar.py candidate/tests/data/en_GB.ambe --json reports/baseline_dstar.json
+          python candidate/tests/benchmark_memory.py --instances 1 4 --frames 2000 --sample-every 500 --json reports/baseline_memory.json
+
+      - name: Benchmark candidate (isolated process)
+        env:
+          PYTHONPATH: candidate/src
+        run: |
+          python candidate/tests/benchmark_decode.py --rounds 5 --cycles 25 --json reports/candidate_decode.json
+          python candidate/tests/benchmark_ecc.py --rounds 5 --words 200 --json reports/candidate_ecc.json
+          python candidate/tests/benchmark_dstar.py candidate/tests/data/en_GB.ambe --json reports/candidate_dstar.json
+          python candidate/tests/benchmark_memory.py --instances 1 4 --frames 2000 --sample-every 500 --json reports/candidate_memory.json
+
+      - name: Compare reports and write Job Summary
+        id: compare
+        env:
+          FAIL_ABOVE: ${{ github.event.inputs.fail_above || '' }}
+        run: |
+          set -o pipefail
+          {
+            echo "## Performance Benchmark Summary"
+            echo ""
+            echo "- Baseline: \`${{ steps.meta.outputs.baseline_sha }}\`"
+            echo "- Candidate: \`${{ steps.meta.outputs.candidate_sha }}\`"
+            echo ""
+            echo "### Decode latency delta (% change, negative is faster)"
+            echo ""
+            echo "\`\`\`text"
+            if [ -n "$FAIL_ABOVE" ]; then
+              python candidate/tests/compare_benchmarks.py reports/baseline_decode.json reports/candidate_decode.json --fail-above "$FAIL_ABOVE" | tee reports/compare_decode.txt
+            else
+              python candidate/tests/compare_benchmarks.py reports/baseline_decode.json reports/candidate_decode.json | tee reports/compare_decode.txt
+            fi
+            echo "\`\`\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload benchmark reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-reports-${{ github.run_id }}
+          path: reports/
+          retention-days: 30
