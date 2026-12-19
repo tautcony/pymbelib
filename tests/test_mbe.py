@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import random
 
 import pytest
 
@@ -30,6 +31,7 @@ from pymbelib import (
     synthesize_comfort_noise_f,
     synthesize_silence,
     synthesize_silence_f,
+    synthesize_speech_f,
     synthesize_tone,
     synthesize_tone_dstar,
     synthesize_tone_dstar_f,
@@ -229,3 +231,47 @@ def test_voiced_phase_correction_trig_call_count(
     _regenerate_voiced_phases(cur, prev)
     assert counts["cos"] == expected_calls
     assert counts["sin"] == expected_calls
+
+
+@pytest.mark.parametrize("uvq", [1, 3, 8, 64, 0, -1, 65])
+def test_unvoiced_synthesis_uvquality_and_rng_state(uvq: int) -> None:
+    prev = MbeParms(L=16, w0=0.07)
+    cur = MbeParms(L=16, w0=0.07)
+    for l in range(1, 17):
+        prev.Vl[l] = 0 if l % 2 == 0 else 1
+        cur.Vl[l] = 0
+        prev.Ml[l] = 10.0
+        cur.Ml[l] = 10.0
+
+    rng1 = random.Random(12345)
+    rng2 = random.Random(12345)
+    effective_uvq = uvq if 1 <= uvq <= 64 else 3
+
+    out1 = synthesize_speech_f(cur, prev, uvquality=uvq, rng=rng1)
+    prev_ref = MbeParms(L=16, w0=0.07)
+    for l in range(1, 17):
+        prev_ref.Vl[l] = 0 if l % 2 == 0 else 1
+        prev_ref.Ml[l] = 10.0
+    out2 = synthesize_speech_f(cur, prev_ref, uvquality=effective_uvq, rng=rng2)
+
+    assert out1 == out2
+    assert rng1.getstate() == rng2.getstate()
+    assert len(out1) == 160
+    assert all(math.isfinite(x) for x in out1)
+
+
+def test_unvoiced_synthesis_silence_and_nyquist_boundary() -> None:
+    prev = MbeParms(L=8, w0=math.pi / 4.0)
+    cur = MbeParms(L=8, w0=math.pi / 4.0)
+    # All zero magnitudes -> exact silence and no RNG consumption.
+    rng = random.Random(7)
+    state_before = rng.getstate()
+    assert synthesize_speech_f(cur, prev, uvquality=3, rng=rng) == [0.0] * 160
+    assert rng.getstate() == state_before
+
+    # Populate high harmonics at/above Nyquist so they are skipped.
+    for l in range(4, 9):
+        cur.Vl[l] = 0
+        cur.Ml[l] = 10.0
+    assert synthesize_speech_f(cur, prev, uvquality=3, rng=rng) == [0.0] * 160
+    assert rng.getstate() == state_before
