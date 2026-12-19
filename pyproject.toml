@@ -44,6 +44,12 @@ classifiers = [
 ]
 dependencies = []
 
+[project.urls]
+Homepage = "https://github.com/tautcony/pymbelib"
+Repository = "https://github.com/tautcony/pymbelib"
+Issues = "https://github.com/tautcony/pymbelib/issues"
+Changelog = "https://github.com/tautcony/pymbelib/blob/main/CHANGELOG.md"
+
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",
