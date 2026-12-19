@@ -78,26 +78,42 @@ def _regenerate_voiced_phases(cur_mp: MbeParms, prev_mp: MbeParms) -> None:
         cur_mp.PHIl[l] = cur_mp.PSIl[l]
 
     if cur_mp.phase_correction and L >= 8:
-        for l in range(1, L + 1):
-            if not cur_mp.Vl[l] or Ml[l] <= _PHASE_MIN_MAG:
-                continue
-            lo = max(1, l - _PHASE_KERNEL_HALF_LEN)
-            hi = min(L, l + _PHASE_KERNEL_HALF_LEN)
-            acc_re = 0.0
-            acc_im = 0.0
-            for k in range(lo, hi + 1):
-                if cur_mp.Vl[k] and Ml[k] > _PHASE_MIN_MAG:
-                    dist = abs(l - k)
-                    w = _PHASE_WEIGHTS[dist] * Ml[k]
-                    phi = cur_mp.PSIl[k]
-                    acc_re += w * math.cos(phi)
-                    acc_im += w * math.sin(phi)
-            mag = math.hypot(acc_re, acc_im)
-            if mag > _PHASE_MIN_MAG:
-                reg_phi = math.atan2(acc_im, acc_re)
-                cur_mp.PHIl[l] = (1.0 - _PHASE_KERNEL_SCALE) * cur_mp.PSIl[
-                    l
-                ] + _PHASE_KERNEL_SCALE * reg_phi
+        cos = math.cos
+        sin = math.sin
+        hypot = math.hypot
+        atan2 = math.atan2
+        Vl = cur_mp.Vl
+        PSIl = cur_mp.PSIl
+        PHIl = cur_mp.PHIl
+        weights = _PHASE_WEIGHTS
+        min_mag = _PHASE_MIN_MAG
+        active: list[tuple[int, float, float, float]] = []
+        for k in range(1, L + 1):
+            m_k = Ml[k]
+            if Vl[k] and m_k > min_mag:
+                phi = PSIl[k]
+                active.append((k, m_k, cos(phi), sin(phi)))
+        if active:
+            blend_keep = 1.0 - _PHASE_KERNEL_SCALE
+            blend_reg = _PHASE_KERNEL_SCALE
+            half_len = _PHASE_KERNEL_HALF_LEN
+            for l, _m_l, _c_l, _s_l in active:
+                lo = l - half_len
+                hi = l + half_len
+                acc_re = 0.0
+                acc_im = 0.0
+                for k, m_k, c_k, s_k in active:
+                    if k < lo:
+                        continue
+                    if k > hi:
+                        break
+                    w = weights[l - k if l >= k else k - l] * m_k
+                    acc_re += w * c_k
+                    acc_im += w * s_k
+                mag = hypot(acc_re, acc_im)
+                if mag > min_mag:
+                    reg_phi = atan2(acc_im, acc_re)
+                    PHIl[l] = blend_keep * PSIl[l] + blend_reg * reg_phi
 
 
 def synthesize_speech_f(

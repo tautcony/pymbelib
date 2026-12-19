@@ -184,3 +184,48 @@ def test_voiced_phase_correction_thresholds(count: int, enabled: bool) -> None:
             assert cur.PHIl[l] == cur.PSIl[l]
     if enabled and count >= 8:
         assert cur.PHIl[1] != cur.PSIl[1]
+
+
+@pytest.mark.parametrize(
+    ("count", "active_mod", "enabled", "expected_calls"),
+    [
+        (7, 1, True, 0),
+        (56, 1, False, 0),
+        (56, 0, True, 0),
+        (56, 8, True, 7),
+        (56, 1, True, 56),
+    ],
+)
+def test_voiced_phase_correction_trig_call_count(
+    monkeypatch: pytest.MonkeyPatch,
+    count: int,
+    active_mod: int,
+    enabled: bool,
+    expected_calls: int,
+) -> None:
+    prev = MbeParms(w0=0.048)
+    cur = MbeParms(L=count, w0=0.05, phase_correction=enabled)
+    for l in range(1, count + 1):
+        prev.PSIl[l] = 0.1 * l
+        if active_mod and l % active_mod == 0:
+            cur.Vl[l] = 1
+            cur.Ml[l] = 1.0
+
+    orig_cos = math.cos
+    orig_sin = math.sin
+    counts = {"cos": 0, "sin": 0}
+
+    def counted_cos(x: float) -> float:
+        counts["cos"] += 1
+        return orig_cos(x)
+
+    def counted_sin(x: float) -> float:
+        counts["sin"] += 1
+        return orig_sin(x)
+
+    monkeypatch.setattr(math, "cos", counted_cos)
+    monkeypatch.setattr(math, "sin", counted_sin)
+
+    _regenerate_voiced_phases(cur, prev)
+    assert counts["cos"] == expected_calls
+    assert counts["sin"] == expected_calls
