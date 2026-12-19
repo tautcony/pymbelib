@@ -1,0 +1,228 @@
+"""Speech, silence, and comfort-noise synthesis."""
+
+from __future__ import annotations
+
+import math
+import random
+
+from .const import MBE_FLOAT_MAX_HEADROOM, WS
+from .parms import MbeParms, copy_mbe_parms, spectral_amp_enhance
+from .pcm import float_to_short
+
+# Comfort noise constants (Java Random 48-bit LCG).
+_LCG_MULTIPLIER: int = 0x5DEECE66D
+_LCG_ADDEND: int = 0xB
+_LCG_MASK: int = (1 << 48) - 1
+_COMFORT_NOISE_AMPLITUDE: float = (0.003 * 32767.0) / 7.0
+
+# Voiced phase-regeneration kernel parameters (core/mbelib.c).
+_PHASE_KERNEL_HALF_LEN: int = 19
+_PHASE_KERNEL_SCALE: float = 0.44
+_PHASE_KERNEL_EXTRAP: float = 0.72
+_PHASE_MIN_MAG: float = 1e-6
+
+
+def synthesize_silence_f() -> list[float]:
+    """Return 160 samples of float silence."""
+    return [0.0] * 160
+
+
+def synthesize_silence() -> list[int]:
+    """Return 160 samples of int16 silence."""
+    return [0] * 160
+
+
+def synthesize_comfort_noise_f(mp: MbeParms | None = None) -> list[float]:
+    """Synthesize 160 samples of low-level comfort noise matching ``mbelib-neo``.
+
+    Uses a 48-bit Java-compatible LCG persisted in ``mp.swn`` when ``mp`` is
+    provided, with amplitude ``(0.003 * 32767.0) / 7.0``.
+    """
+    state = (mp.swn & _LCG_MASK) if mp is not None else 0
+    out = [0.0] * 160
+    for n in range(160):
+        state = (state * _LCG_MULTIPLIER + _LCG_ADDEND) & _LCG_MASK
+        u = ((state >> 24) / 8388608.0) - 1.0
+        out[n] = u * _COMFORT_NOISE_AMPLITUDE
+    if mp is not None:
+        mp.swn = state
+    return out
+
+
+def synthesize_comfort_noise(mp: MbeParms | None = None) -> list[int]:
+    """Synthesize 160 samples of int16 comfort noise."""
+    return float_to_short(synthesize_comfort_noise_f(mp))
+
+
+def _unvoiced_noise(rng: random.Random | None) -> float:
+    if rng is not None:
+        return rng.uniform(-1.0, 1.0)
+    return random.uniform(-1.0, 1.0)
+
+
+def _regenerate_voiced_phases(cur_mp: MbeParms, prev_mp: MbeParms) -> None:
+    """Compute harmonic phases ``PHIl`` / ``PSIl`` with mbelib-neo phase regeneration."""
+    L = cur_mp.L
+    w0 = cur_mp.w0
+    prev_w0 = prev_mp.w0
+    Ml = cur_mp.Ml
+
+    for l in range(1, L + 1):
+        cur_mp.PSIl[l] = prev_mp.PSIl[l] + (w0 + prev_w0) * l * 80.0
+        cur_mp.PHIl[l] = cur_mp.PSIl[l]
+
+    if L >= 8:
+        for l in range(1, L + 1):
+            if not cur_mp.Vl[l] or Ml[l] <= _PHASE_MIN_MAG:
+                continue
+            lo = max(1, l - _PHASE_KERNEL_HALF_LEN)
+            hi = min(L, l + _PHASE_KERNEL_HALF_LEN)
+            acc_re = 0.0
+            acc_im = 0.0
+            for k in range(lo, hi + 1):
+                if cur_mp.Vl[k] and Ml[k] > _PHASE_MIN_MAG:
+                    dist = abs(l - k)
+                    w = (_PHASE_KERNEL_EXTRAP**dist) * Ml[k]
+                    phi = cur_mp.PSIl[k]
+                    acc_re += w * math.cos(phi)
+                    acc_im += w * math.sin(phi)
+            mag = math.hypot(acc_re, acc_im)
+            if mag > _PHASE_MIN_MAG:
+                reg_phi = math.atan2(acc_im, acc_re)
+                cur_mp.PHIl[l] = (1.0 - _PHASE_KERNEL_SCALE) * cur_mp.PSIl[
+                    l
+                ] + _PHASE_KERNEL_SCALE * reg_phi
+
+
+def synthesize_speech_f(
+    cur_mp: MbeParms,
+    prev_mp_enhanced: MbeParms,
+    uvquality: int = 3,
+    rng: random.Random | None = None,
+    *,
+    high_band_gain: float = 1.0,
+) -> list[float]:
+    """Synthesize 160 float PCM samples (20 ms @ 8 kHz) from MBE parameters.
+
+    Includes Nyquist harmonic guards (``w0 * l < pi``), voiced phase
+    regeneration, unvoiced band-limited noise oscillators, ``1/7`` scaling,
+    and headroom clipping.
+    """
+    if not 1 <= uvquality <= 64:
+        uvquality = 3
+
+    cur_enh = MbeParms()
+    copy_mbe_parms(cur_mp, cur_enh)
+    spectral_amp_enhance(cur_enh, high_band_gain=high_band_gain)
+
+    _regenerate_voiced_phases(cur_enh, prev_mp_enhanced)
+
+    L = cur_enh.L
+    prev_L = prev_mp_enhanced.L
+    w0 = cur_enh.w0
+    prev_w0 = prev_mp_enhanced.w0
+    Vl = cur_enh.Vl
+    prev_Vl = prev_mp_enhanced.Vl
+    Ml = cur_enh.Ml
+    prev_Ml = prev_mp_enhanced.Ml
+    PHIl = cur_enh.PHIl
+    prev_PHIl = prev_mp_enhanced.PHIl
+
+    out = [0.0] * 160
+
+    max_L = max(L, prev_L)
+    two_pi = 2.0 * math.pi
+    for l in range(1, max_L + 1):
+        cur_voiced = l <= L and Vl[l] == 1 and (w0 * l) < math.pi
+        prev_voiced = l <= prev_L and prev_Vl[l] == 1 and (prev_w0 * l) < math.pi
+
+        if not cur_voiced and not prev_voiced:
+            continue
+
+        c_m = Ml[l] if cur_voiced else 0.0
+        p_m = prev_Ml[l] if prev_voiced else 0.0
+
+        if cur_voiced and prev_voiced and abs(w0 - prev_w0) < 0.1 * w0:
+            d_m = (c_m - p_m) / 160.0
+            d_w = (w0 - prev_w0) * l / 160.0
+            base_w = prev_w0 * l
+            phi0 = prev_PHIl[l]
+            for n in range(160):
+                amp = p_m + d_m * n
+                phase = phi0 + (base_w + 0.5 * d_w * n) * n
+                out[n] += amp * math.cos(phase)
+        else:
+            if prev_voiced:
+                pw0l = prev_w0 * l
+                p_phi = prev_PHIl[l]
+                for n in range(160):
+                    w = WS[n + 160]
+                    if w != 0.0:
+                        out[n] += w * p_m * math.cos(p_phi + pw0l * n)
+            if cur_voiced:
+                cw0l = w0 * l
+                c_phi = PHIl[l]
+                for n in range(160):
+                    w = WS[n]
+                    if w != 0.0:
+                        out[n] += w * c_m * math.cos(c_phi + cw0l * (n - 160))
+
+    uv_scale = 1.0 / math.sqrt(uvquality)
+    for l in range(1, L + 1):
+        if Vl[l] == 0 and Ml[l] > 0.0 and (w0 * l) < math.pi:
+            amp = Ml[l] * uv_scale
+            for q in range(uvquality):
+                freq = w0 * (l + (q + 0.5) / uvquality - 0.5)
+                if freq <= 0.0 or freq >= math.pi:
+                    continue
+                rand_phase = _unvoiced_noise(rng) * two_pi
+                for n in range(160):
+                    w = WS[n]
+                    if w != 0.0:
+                        out[n] += w * amp * math.cos(rand_phase + freq * n)
+
+    for l in range(1, prev_L + 1):
+        if prev_Vl[l] == 0 and prev_Ml[l] > 0.0 and (prev_w0 * l) < math.pi:
+            amp = prev_Ml[l] * uv_scale
+            for q in range(uvquality):
+                freq = prev_w0 * (l + (q + 0.5) / uvquality - 0.5)
+                if freq <= 0.0 or freq >= math.pi:
+                    continue
+                rand_phase = _unvoiced_noise(rng) * two_pi
+                for n in range(160):
+                    w = WS[n + 160]
+                    if w != 0.0:
+                        out[n] += w * amp * math.cos(rand_phase + freq * n)
+
+    inv_seven = 1.0 / 7.0
+    clip_lim = MBE_FLOAT_MAX_HEADROOM
+    for n in range(160):
+        v = out[n] * inv_seven
+        if v > clip_lim:
+            v = clip_lim
+        elif v < -clip_lim:
+            v = -clip_lim
+        out[n] = v
+
+    copy_mbe_parms(cur_enh, prev_mp_enhanced)
+    return out
+
+
+def synthesize_speech(
+    cur_mp: MbeParms,
+    prev_mp_enhanced: MbeParms,
+    uvquality: int = 3,
+    rng: random.Random | None = None,
+    *,
+    high_band_gain: float = 1.0,
+) -> list[int]:
+    """Synthesize 160 signed 16-bit PCM samples from MBE parameters."""
+    return float_to_short(
+        synthesize_speech_f(
+            cur_mp,
+            prev_mp_enhanced,
+            uvquality=uvquality,
+            rng=rng,
+            high_band_gain=high_band_gain,
+        )
+    )

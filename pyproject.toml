@@ -1,0 +1,98 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pymbelib"
+version = "0.2.0"
+description = "Pure-Python MBE vocoder library (AMBE-2400/2450, IMBE-7200/7100)"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [
+    { name = "tautcony" },
+]
+keywords = [
+    "ambe",
+    "imbe",
+    "mbe",
+    "mbelib",
+    "vocoder",
+    "dstar",
+    "dmr",
+    "p25",
+    "provoice",
+    "nxdn",
+    "ysf",
+    "dsp",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Telecommunications Industry",
+    "License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Multimedia :: Sound/Audio :: Speech",
+    "Topic :: Communications :: Ham Radio",
+    "Typing :: Typed",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+    "mypy>=1.11",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pymbelib"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src/pymbelib",
+    "/tests",
+    "/README.md",
+    "/LICENSE",
+    "/CHANGELOG.md",
+    "/pyproject.toml",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-ra"
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501", "E741"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["pymbelib"]
+force-sort-within-sections = true
+
+[tool.ruff.format]
+exclude = [
+    "src/pymbelib/ambe/ambe2400_const.py",
+    "src/pymbelib/ambe/ambe2450_const.py",
+    "src/pymbelib/imbe/const.py",
+]
+
+[tool.mypy]
+python_version = "3.10"
+mypy_path = "src"
+packages = ["pymbelib"]
+strict = true
+warn_unused_ignores = true
+warn_unreachable = true

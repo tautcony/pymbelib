@@ -1,0 +1,219 @@
+"""End-to-end codec tests for AMBE-2400, AMBE-2450, IMBE-7200, and IMBE-7100."""
+
+from __future__ import annotations
+
+import math
+import random
+
+from pymbelib import (
+    Ambe2400Decoder,
+    Ambe2450Decoder,
+    FrameStatus,
+    Imbe7100x4400Decoder,
+    Imbe7200x4400Decoder,
+    MbeParms,
+    decode_ambe2400_parms,
+    decode_ambe2450_parms,
+    decode_imbe4400_parms,
+    decode_tone_info,
+    init_mbe_parms,
+    pack_ambe3600x2400_frame,
+    pack_ambe3600x2450_frame,
+    pack_dstar_bytes,
+    pack_imbe7100x4400_frame,
+    pack_imbe7200x4400_frame,
+    soft_bits_from_hard,
+    unpack_dstar_bytes,
+)
+from pymbelib.ambe.ambe2400_const import AMBE_PLUS_DG, AMBE_PLUS_LMPRBL
+from pymbelib.ambe.ambe2450_const import AMBE_L_TABLE, AMBE_LMPRBL, AMBE_W0_TABLE
+
+
+def _set_bits(vec: list[int], indices: tuple[int, ...], value: int) -> None:
+    width = len(indices)
+    for pos, idx in enumerate(indices):
+        vec[idx] = (value >> (width - 1 - pos)) & 1
+
+
+def test_upstream_constant_table_fixes() -> None:
+    assert AMBE_PLUS_LMPRBL[20] == (4, 5, 5, 6)
+    assert AMBE_LMPRBL[20] == (4, 5, 5, 6)
+    assert AMBE_L_TABLE[17] == 12
+    assert AMBE_PLUS_DG[1] == 0.068
+    assert AMBE_PLUS_DG[63] == 5.420783
+    assert math.isclose(AMBE_W0_TABLE[0], 2.0**-4.322605, rel_tol=1e-12)
+
+
+def test_dstar_bytes_roundtrip_and_canonical_packing() -> None:
+    rng = random.Random(42)
+    ambe_d = [rng.randint(0, 1) for _ in range(49)]
+    ambe_fr = pack_ambe3600x2400_frame(ambe_d)
+    packed = pack_dstar_bytes(ambe_fr)
+    assert len(packed) == 9
+
+    unpacked = unpack_dstar_bytes(packed)
+    # Every bit placed by DSTAR_DW/DSTAR_DX round-trips identically.
+    assert pack_dstar_bytes(unpacked) == packed
+
+    dec = Ambe2400Decoder(seed=0)
+    res = dec.decode_dstar_bytes(packed)
+    assert len(res.samples) == 160
+
+
+def test_ambe2400_voice_silence_error_and_tone_synthesis() -> None:
+    cur, prev, prev_enh = MbeParms(), MbeParms(), MbeParms()
+    init_mbe_parms(cur, prev, prev_enh)
+
+    # Voice frame with absolute gamma = 2 * AMBE_PLUS_DG[b2] - 0.09
+    voice_d = [0] * 49
+    _set_bits(voice_d, (0, 1, 2, 3, 4, 5, 48), 40)  # b0 = 40
+    _set_bits(voice_d, (6, 7, 8, 9, 42, 43), 20)  # b2 = 20
+    assert decode_ambe2400_parms(voice_d, cur, prev) == FrameStatus.VOICE
+    assert math.isclose(cur.gamma, 2.0 * AMBE_PLUS_DG[20] - 0.09, rel_tol=1e-9)
+
+    # b0 == 124 -> null/silence voice frame (L=14, all unvoiced)
+    null_d = [0] * 49
+    _set_bits(null_d, (0, 1, 2, 3, 4, 5, 48), 124)
+    assert decode_ambe2400_parms(null_d, cur, prev) == FrameStatus.VOICE
+    assert cur.L == 14
+    assert all(v == 0 for v in cur.Vl[1:15])
+
+    # b0 in (125, 127) -> ERROR
+    for bad_b0 in (125, 127):
+        err_d = [0] * 49
+        _set_bits(err_d, (0, 1, 2, 3, 4, 5, 48), bad_b0)
+        assert decode_ambe2400_parms(err_d, cur, prev) == FrameStatus.ERROR
+
+    # b0 == 126 with valid D-STAR single tone ID=32 (1000 Hz) & high volume -> synthesizes audio!
+    tone_d = [0] * 49
+    _set_bits(tone_d, (0, 1, 2, 3, 4, 5, 48), 126)
+    # def_idx=2 -> T7=0, T6=0, T5=1 -> base 32; low bits=0 -> tone_id=32
+    _set_bits(tone_d, (6, 7, 8), 2)
+    _set_bits(tone_d, (12, 13, 14, 15, 16, 44, 45, 17), 220)
+    info = decode_tone_info(tone_d)
+    assert info.kind == "single"
+    assert info.index == 32
+    assert info.volume == 220
+
+    dec = Ambe2400Decoder(seed=1)
+    tone_res = dec.decode_data(tone_d)
+    assert "T" in tone_res.status
+    assert len(tone_res.samples) == 160
+    assert max(abs(x) for x in tone_res.samples) > 100
+
+
+def test_ambe2450_b3_b4_fix_silence_tone_and_soft_decode() -> None:
+    cur, prev, prev_enh = MbeParms(), MbeParms(), MbeParms()
+    init_mbe_parms(cur, prev, prev_enh)
+
+    # Voice frame with bit 43 toggled affects b3 (not b4)
+    base_d = [0] * 49
+    _set_bits(base_d, (0, 1, 2, 3, 37, 38, 39), 30)  # b0 = 30
+    _set_bits(base_d, (8, 9, 10, 11, 36), 15)  # b2 = 15
+    assert decode_ambe2450_parms(base_d, cur, prev) == FrameStatus.VOICE
+    ml_base = list(cur.Ml[1 : cur.L + 1])
+
+    alt_d = list(base_d)
+    alt_d[43] ^= 1
+    assert decode_ambe2450_parms(alt_d, cur, prev) == FrameStatus.VOICE
+    assert cur.Ml[1 : cur.L + 1] != ml_base
+
+    # Wideband unvoiced row (b1 >= 18) -> L=56, w0=2.81/56
+    wb_d = list(base_d)
+    _set_bits(wb_d, (4, 5, 6, 7, 35), 20)
+    assert decode_ambe2450_parms(wb_d, cur, prev) == FrameStatus.VOICE
+    assert cur.L == 56
+    assert math.isclose(cur.w0, 2.81 / 56.0, rel_tol=1e-9)
+
+    # Silence frame: b0=124, b1=16 -> FrameStatus.SILENCE; b1=0 -> ERROR
+    sil_d = [0] * 49
+    _set_bits(sil_d, (0, 1, 2, 3, 37, 38, 39), 124)
+    _set_bits(sil_d, (4, 5, 6, 7, 35), 16)
+    assert decode_ambe2450_parms(sil_d, cur, prev) == FrameStatus.SILENCE
+    assert cur.L == 15
+
+    bad_sil_d = [0] * 49
+    _set_bits(bad_sil_d, (0, 1, 2, 3, 37, 38, 39), 124)
+    _set_bits(bad_sil_d, (4, 5, 6, 7, 35), 5)
+    assert decode_ambe2450_parms(bad_sil_d, cur, prev) == FrameStatus.ERROR
+
+    # AMBE+2 tone prefix bits[0:6] == 1 with bits[45:49] == 0 -> synthesizes non-zero tone!
+    tone_d = [0] * 49
+    for i in range(6):
+        tone_d[i] = 1
+    _set_bits(tone_d, (6, 7, 8, 9, 10, 11, 35, 36), 32)  # tone_id = 32
+    _set_bits(tone_d, (16, 17, 18, 19, 37, 38, 39), 120)  # ad = 120
+    dec = Ambe2450Decoder(seed=2)
+    tone_res = dec.decode_data(tone_d)
+    assert "T" in tone_res.status
+    assert max(abs(x) for x in tone_res.samples) > 100
+
+    # Full frame + soft-decision frame round-trip
+    fr = pack_ambe3600x2450_frame(base_d)
+    hard_res = dec.decode_frame(fr)
+    assert hard_res.bits == base_d
+    assert hard_res.c0_errors == 0
+
+    soft_fr = [soft_bits_from_hard(row, 240) for row in fr]
+    soft_res = dec.decode_soft_frame(soft_fr)
+    assert soft_res.bits == base_d
+    assert len(soft_res.samples) == 160
+
+
+def test_imbe7200_and_imbe7100_roundtrip_and_soft_decode() -> None:
+    rng = random.Random(123)
+    imbe_d = [rng.randint(0, 1) for _ in range(88)]
+    # Set valid b0 = 60 in IMBE-7200 positions (0..5, 85, 86)
+    _set_bits(imbe_d, (0, 1, 2, 3, 4, 5, 85, 86), 60)
+
+    # Verify P25 pitch grid vs ProVoice nominal pitch
+    cur_p25, prev = MbeParms(), MbeParms()
+    cur_pv = MbeParms()
+    init_mbe_parms(cur_p25, prev, MbeParms())
+    assert decode_imbe4400_parms(imbe_d, cur_p25, prev, use_p25_pitch_grid=True) == 0
+    assert decode_imbe4400_parms(imbe_d, cur_pv, prev, use_p25_pitch_grid=False) == 0
+    expected_steps = math.floor(2097152.0 / (2 * 60 + 79))
+    assert math.isclose(cur_p25.w0, 2.0 * math.pi * expected_steps / 524288.0, rel_tol=1e-12)
+    assert math.isclose(cur_pv.w0, (4.0 * math.pi) / (60 + 39.5), rel_tol=1e-12)
+
+    # IMBE-7200 hard & soft frame round-trip
+    dec7200 = Imbe7200x4400Decoder(seed=3)
+    fr7200 = pack_imbe7200x4400_frame(imbe_d)
+    res7200 = dec7200.decode_frame(fr7200)
+    assert res7200.bits == imbe_d
+    assert res7200.total_errors == 0
+    assert len(res7200.samples) == 160
+
+    soft_fr7200 = [soft_bits_from_hard(row, 255) for row in fr7200]
+    sres7200 = dec7200.decode_soft_frame(soft_fr7200)
+    assert sres7200.bits == imbe_d
+    assert len(sres7200.samples) == 160
+
+    # IMBE-7100 (ProVoice) hard & soft frame round-trip
+    imbe7100_d = [rng.randint(0, 1) for _ in range(88)]
+    _set_bits(imbe7100_d, (1, 2, 3, 4, 5, 6, 86, 87), 60)
+    dec7100 = Imbe7100x4400Decoder(seed=4)
+    fr7100 = pack_imbe7100x4400_frame(imbe7100_d)
+    res7100 = dec7100.decode_frame(fr7100)
+    assert res7100.total_errors == 0
+    assert len(res7100.samples) == 160
+
+    soft_fr7100 = [soft_bits_from_hard(row, 255) for row in fr7100]
+    sres7100 = dec7100.decode_soft_frame(soft_fr7100)
+    assert sres7100.total_errors == 0
+    assert len(sres7100.samples) == 160
+
+
+def test_error_repeat_and_mute_behavior() -> None:
+    dec = Ambe2450Decoder(seed=5)
+    voice_d = [0] * 49
+    _set_bits(voice_d, (0, 1, 2, 3, 37, 38, 39), 25)
+    dec.decode_data(voice_d)
+
+    # 4 consecutive high-error frames trigger repeat ('R') then mute ('M')
+    statuses: list[str] = []
+    for _ in range(4):
+        _, st = dec.decode_data(voice_d, errs=4, errs2=4)
+        statuses.append(st)
+    assert "R" in statuses[0]
+    assert "M" in statuses[-1]
