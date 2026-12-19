@@ -7,26 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-19
+
 ### Added
 
 - All stateful AMBE and IMBE decoders now accept `phase_correction=False` to
   disable neighboring-harmonic phase correction. Correction remains enabled
   by default, and each decoder retains its setting across resets.
-- Added decoder and ECC benchmarks, D-STAR replay and JSON timing comparisons.
+- Added benchmarks for noisy channels, ECC, D-STAR replay and memory use,
+  plus scheduled performance comparisons and full-stream regression tests.
 
 ### Fixed
 
 - Fix soft-decision ECC searches that discarded equal-cost candidates too
   early. Ties now favor the hard decision, then fewer changed bits within
   the data mask, then the lowest codebook index. Standard Hamming (15,11)
-  now uses its data-bit positions to determine that index.
+  now uses its data-bit positions to determine that index. This can change
+  decoded bits and reported error counts for ambiguous inputs.
 
 ### Performance
 
 - Skip soft-decision cost tables for matching codewords and build weighted
-  byte costs incrementally for damaged inputs.
+  byte costs incrementally for damaged inputs. Skip the codebook scan
+  when a minimum-distance bound guarantees the hard decision wins.
 - Precompute active synthesis window taps and phase weights, and streamline
-  int16 PCM conversion.
+  int16 PCM conversion. Reuse sine and cosine values across neighboring
+  voiced harmonics during phase correction.
 
 ## [0.2.0] - 2026-12-18
 

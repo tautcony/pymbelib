@@ -141,7 +141,7 @@ from .imbe import (
     process_imbe7200x4400_soft_frame_f,
 )
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 __all__ = [
     "__version__",
