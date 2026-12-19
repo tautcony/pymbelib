@@ -14,6 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by default, and each decoder retains its setting across resets.
 - Added decoder and ECC benchmarks, D-STAR replay and JSON timing comparisons.
 
+### Fixed
+
+- Fix soft-decision ECC searches that discarded equal-cost candidates too
+  early. Ties now favor the hard decision, then fewer changed bits within
+  the data mask, then the lowest codebook index. Standard Hamming (15,11)
+  now uses its data-bit positions to determine that index.
+
 ### Performance
 
 - Skip soft-decision cost tables for matching codewords and build weighted

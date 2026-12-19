@@ -97,7 +97,10 @@ IMBE7100X4400_HAMMING_MATRIX: tuple[int, ...] = _build_hamming_matrix(
 )
 GOLAY_MATRIX: tuple[int, ...] = _build_golay_matrix(GOLAY_GENERATOR)
 
-HAMMING_CODEBOOK: tuple[int, ...] = _build_hamming_codebook(HAMMING_GENERATOR)
+# Standard Hamming uses bits 2, 4–6 and 8–14 as the index for breaking ties.
+HAMMING_CODEBOOK: tuple[int, ...] = tuple(
+    sorted(_build_hamming_codebook(HAMMING_GENERATOR), key=lambda word: word & 0x7F74)
+)
 IMBE7100X4400_HAMMING_CODEBOOK: tuple[int, ...] = _build_hamming_codebook(
     IMBE7100X4400_HAMMING_GENERATOR
 )

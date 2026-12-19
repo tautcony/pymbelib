@@ -48,7 +48,7 @@ def _reference_soft_search(
     codebook: tuple[int, ...],
     width: int,
 ) -> int:
-    """Exhaustive weighted-distance search matching hard_seed then index tie order."""
+    """Rank every word by cost, hard-decision preference, masked changes and index."""
     weights = [sb.reliability for sb in bits[:width]]
 
     def _cost(cw: int) -> int:
@@ -59,14 +59,10 @@ def _reference_soft_search(
                 total += weights[i]
         return total
 
-    best_word = hard_seed
-    best_cost = _cost(hard_seed)
-    for cw in codebook:
-        cost = _cost(cw)
-        if cost < best_cost:
-            best_cost = cost
-            best_word = cw
-    return best_word
+    mask = {15: 0x7FFF, 23: 0x7FF800, 24: 0xFFF000}[width]
+    return min(
+        codebook, key=lambda cw: (_cost(cw), cw != hard_seed, ((cw ^ received) & mask).bit_count())
+    )
 
 
 def test_hamming1511_corrects_every_single_bit_position() -> None:
@@ -296,3 +292,60 @@ def test_soft_search_matches_reference_random_and_edge_cases(
         expected = _reference_soft_search(rec, hs, bits, codebook, width)
         actual = _soft_search(rec, hs, bits, codebook, width, min_dist)
         assert actual == expected
+
+
+# Fixed tie cases were cross-checked against mbelib-neo v2.6.16.
+def test_golay2312_soft_prefers_fewer_masked_changes() -> None:
+    received = 0x4629BB
+    weights = [255, 3, 255, 2, 2, 2, 0, 1, 1, 0, 0, 0, 255, 3, 2, 3, 2, 1, 0, 1, 255, 2, 2]
+    bits = [SoftBit((received >> i) & 1, w) for i, w in enumerate(weights)]
+    out, diffs = golay2312_soft(bits)
+    assert sum(bit << i for i, bit in enumerate(out)) == 0x4269BB
+    assert diffs == 2
+
+
+def test_golay2412_soft_prefers_fewer_masked_changes() -> None:
+    received = 0x16F448
+    weights = [3, 3, 1, 1, 2, 0, 255, 255, 255, 3, 1, 0, 255, 1, 1, 2, 2, 0, 2, 3, 3, 2, 0, 2]
+    bits = [SoftBit((received >> i) & 1, w) for i, w in enumerate(weights)]
+    out, diffs = golay2412_soft(bits)
+    assert sum(bit << i for i, bit in enumerate(out)) == 0x97DC48
+    assert diffs == 3
+
+
+def test_hamming1511_soft_prefers_fewer_masked_changes() -> None:
+    received = 0x6C5B
+    weights = [0, 1, 3, 255, 3, 3, 0, 0, 3, 255, 1, 3, 3, 255, 0]
+    bits = [SoftBit((received >> i) & 1, w) for i, w in enumerate(weights)]
+    out, diffs = hamming1511_soft(bits)
+    assert sum(bit << i for i, bit in enumerate(out)) == 0x2CDB
+    assert diffs == 2
+
+
+def test_imbe7100x4400_hamming1511_soft_prefers_fewer_masked_changes() -> None:
+    received = 0x739E
+    weights = [2, 1, 0, 0, 255, 2, 0, 2, 0, 0, 0, 2, 3, 3, 0]
+    bits = [SoftBit((received >> i) & 1, w) for i, w in enumerate(weights)]
+    out, diffs = imbe7100x4400_hamming1511_soft(bits)
+    assert sum(bit << i for i, bit in enumerate(out)) == 0x7196
+    assert diffs == 2
+
+
+@pytest.mark.parametrize("weight", [0, 1])
+def test_soft_search_prefers_fewer_changes_before_codebook_index(weight: int) -> None:
+    bits = soft_bits_from_hard([0] * 15)
+    bits[0] = SoftBit(0, weight)
+    bits[1] = SoftBit(0, 0)
+    bits[2] = SoftBit(0, weight)
+    codebook = (3, 1, 4, 8)
+    assert _soft_search(0, 8, bits, codebook, 15) == 1
+    assert _soft_search(0, 3, bits, codebook, 15) == 3
+
+
+def test_hamming_tie_uses_data_bit_index_after_equal_diffs() -> None:
+    received = 0x131F
+    weights = [2, 2, 0, 3, 2, 0, 0, 0, 255, 2, 2, 0, 2, 2, 0]
+    bits = [SoftBit((received >> i) & 1, w) for i, w in enumerate(weights)]
+    out, diffs = hamming1511_soft(bits)
+    assert sum(bit << i for i, bit in enumerate(out)) == 0x13BF
+    assert diffs == 2
