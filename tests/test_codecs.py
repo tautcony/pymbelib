@@ -15,8 +15,11 @@ from pymbelib import (
     Imbe7100x4400Decoder,
     Imbe7200x4400Decoder,
     MbeParms,
+    ProcessFlag,
+    SoftBit,
     decode_ambe2400_parms,
     decode_ambe2450_parms,
+    decode_ambe_soft_bits,
     decode_imbe4400_parms,
     decode_tone_info,
     init_mbe_parms,
@@ -31,6 +34,7 @@ from pymbelib import (
 from pymbelib.ambe.ambe2400_const import AMBE_PLUS_DG, AMBE_PLUS_LMPRBL
 from pymbelib.ambe.ambe2450_const import AMBE_L_TABLE, AMBE_LMPRBL, AMBE_W0_TABLE
 from pymbelib.core.common import BaseMbeDecoder
+from pymbelib.imbe.const import BA
 
 
 def _set_bits(vec: list[int], indices: tuple[int, ...], value: int) -> None:
@@ -39,7 +43,7 @@ def _set_bits(vec: list[int], indices: tuple[int, ...], value: int) -> None:
         vec[idx] = (value >> (width - 1 - pos)) & 1
 
 
-def test_upstream_constant_table_fixes() -> None:
+def test_ambe_pitch_gain_and_harmonic_tables() -> None:
     assert AMBE_PLUS_LMPRBL[20] == (4, 5, 5, 6)
     assert AMBE_LMPRBL[20] == (4, 5, 5, 6)
     assert AMBE_L_TABLE[17] == 12
@@ -62,6 +66,50 @@ def test_dstar_bytes_roundtrip_and_canonical_packing() -> None:
     dec = Ambe2400Decoder(seed=0)
     res = dec.decode_dstar_bytes(packed)
     assert len(res.samples) == 160
+
+
+def test_dstar_scrambled_c1_parity_and_raw_bit() -> None:
+    frame = pack_ambe3600x2400_frame([0] * 49)
+    assert frame[2][10] == 1
+    assert pack_ambe3600x2450_frame([0] * 49)[2][10] == 0
+    frame[2][10] ^= 1
+    soft = [soft_bits_from_hard(row) for row in frame]
+    bits, result = decode_ambe_soft_bits(soft, dstar=True)
+    assert bits[24] == 0
+    assert (result.c0_errors, result.total_errors) == (0, 1)
+    assert decode_ambe_soft_bits(soft, dstar=False)[1].total_errors == 0
+
+
+def test_dstar_packing_rejects_nonbinary_unused_cells() -> None:
+    frame = pack_ambe3600x2400_frame([0] * 49)
+    frame[3][23] = 2
+    with pytest.raises(ValueError):
+        pack_dstar_bytes(frame)
+
+
+def test_dstar_rejected_header_does_not_replace_history() -> None:
+    decoder = Ambe2400Decoder(seed=52)
+    frame = pack_ambe3600x2400_frame([0] * 49)
+    decoder.decode_frame(frame)
+    before = decoder.prev_mp.log2Ml.copy()
+    for i in (0, 1, 2, 3):
+        frame[0][i] ^= 1
+    assert decoder.decode_frame(frame).status == "====R"
+    assert decoder.prev_mp.log2Ml == before
+    # The extended soft search can still accept this particular four-bit tie.
+    assert decoder.decode_soft_frame([soft_bits_from_hard(row) for row in frame]).status == "===="
+
+
+def test_dstar_soft_input_ignores_hard_error_level() -> None:
+    frame = pack_ambe3600x2400_frame([0] * 49)
+    hard = Ambe2400Decoder(seed=52)
+    soft = Ambe2400Decoder(seed=52)
+    hard.prev_mp.dstar_error_level = soft.prev_mp.dstar_error_level = 520.0
+    assert hard.decode_frame(frame).status == "M"
+    assert soft.decode_soft_frame([soft_bits_from_hard(row) for row in frame]).status == ""
+    assert soft.prev_mp.dstar_error_level == hard.prev_mp.dstar_error_level > 510
+    soft.reset()
+    assert soft.prev_mp.dstar_error_level == 0
 
 
 def test_ambe2400_voice_silence_error_and_tone_synthesis() -> None:
@@ -106,7 +154,7 @@ def test_ambe2400_voice_silence_error_and_tone_synthesis() -> None:
     assert max(abs(x) for x in tone_res.samples) > 100
 
 
-def test_ambe2450_b3_b4_fix_silence_tone_and_soft_decode() -> None:
+def test_ambe2450_b3_b4_silence_tone_and_soft_decode() -> None:
     cur, prev, prev_enh = MbeParms(), MbeParms(), MbeParms()
     init_mbe_parms(cur, prev, prev_enh)
 
@@ -162,6 +210,73 @@ def test_ambe2450_b3_b4_fix_silence_tone_and_soft_decode() -> None:
     soft_res = dec.decode_soft_frame(soft_fr)
     assert soft_res.bits == base_d
     assert len(soft_res.samples) == 160
+
+
+@pytest.mark.parametrize("weight,expected", [(0, 0), (127, 0), (128, 1), (255, 1)])
+def test_ambe_weighted_parity_errors_round_per_word(weight: int, expected: int) -> None:
+    frame = pack_ambe3600x2450_frame([0] * 49)
+    frame[0][0] ^= 1
+    frame[1][0] ^= 1
+    soft = [soft_bits_from_hard(row) for row in frame]
+    for row in (0, 1):
+        soft[row][0] = SoftBit(frame[row][0], weight)
+    decoder = Ambe2450Decoder(seed=52)
+    hard = decoder.decode_frame(frame)
+    assert (hard.c0_errors, hard.total_errors) == (1, 2)
+    out = decoder.decode_soft_frame(soft)
+    assert out.bits == hard.bits == [0] * 49
+    assert (out.c0_errors, out.total_errors) == (expected, 2 * expected)
+
+
+def test_ambe_soft_tie_repeats_previous_frame_with_zero_reported_errors() -> None:
+    frame = pack_ambe3600x2450_frame([0] * 49)
+    soft = [soft_bits_from_hard(row) for row in frame]
+    # Halfway between C0 codewords 0 and 0x800, differing only in the top data bit.
+    for i in (0, 2, 4, 5, 6, 10, 11, 23):
+        soft[0][i] = SoftBit(int(i <= 5), 1)
+    _, result = decode_ambe_soft_bits(soft, dstar=False)
+    assert result.flags == (
+        ProcessFlag.SOFT_INPUT | ProcessFlag.C0_VALID | ProcessFlag.SOFT_REJECTED
+    )
+    assert result.total_errors == 0
+    decoder = Ambe2450Decoder(seed=52)
+    decoder.decode_frame(frame)
+    previous = decoder.prev_mp.log2Ml.copy()
+    assert decoder.decode_soft_frame(soft).status == "R"
+    assert decoder.prev_mp.log2Ml == previous
+
+
+@pytest.mark.parametrize("dstar", [False, True])
+def test_ambe_soft_rejection_distance_threshold(dstar: bool) -> None:
+    pack = pack_ambe3600x2400_frame if dstar else pack_ambe3600x2450_frame
+    frame = pack([0] * 49)
+    for row in (0, 1):
+        for i in (1, 2, 3):
+            frame[row][i] ^= 1
+    soft = [soft_bits_from_hard(row) for row in frame]
+    # 2 * 3 + 3 full contradictions exceeds the 8.25 limit.
+    _, result = decode_ambe_soft_bits(soft, dstar=dstar)
+    assert result.flags & ProcessFlag.SOFT_REJECTED
+    soft[1][3] = SoftBit(frame[1][3] ^ 1)
+    _, result = decode_ambe_soft_bits(soft, dstar=dstar)
+    assert result.total_errors == 5
+    assert not result.flags & ProcessFlag.SOFT_REJECTED
+    decoder = Ambe2400Decoder(seed=52) if dstar else Ambe2450Decoder(seed=52)
+    assert decoder.decode_soft_frame(soft).status == "====="
+
+
+def test_imbe_g5_quantization_step_at_23_harmonics() -> None:
+    assert BA[23 - 9][3] == (4, 0.058)
+
+
+@pytest.mark.parametrize("errors,repeat", [(10, False), (11, True)])
+def test_imbe_channel_repeat_threshold(errors: int, repeat: bool) -> None:
+    frame = pack_imbe7200x4400_frame([0] * 88)
+    for i in range(errors):
+        frame[i // 3][22 - i % 3] ^= 1
+    result = Imbe7200x4400Decoder(seed=52).decode_frame(frame)
+    assert result.total_errors == errors
+    assert ("R" in result.status) == repeat
 
 
 def test_imbe7200_and_imbe7100_roundtrip_and_soft_decode() -> None:

@@ -42,8 +42,10 @@ from .dstar import (
     pack_dstar_bytes,
     unpack_dstar_bytes,
 )
+from .soft import decode_ambe_soft_bits
 
 __all__ = [
+    "decode_ambe_soft_bits",
     "AMBE_DATA_BITS",
     "DSTAR_DW",
     "DSTAR_DX",

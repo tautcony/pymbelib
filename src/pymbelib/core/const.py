@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-MBELIB_VERSION: str = "2.6.15"
+MBELIB_VERSION: str = "2.6.16"
 
 # 321-point symmetric trapezoidal synthesis window:
 # 56 zeros + 49 ramp + 111 ones + 49 reverse ramp + 56 zeros.

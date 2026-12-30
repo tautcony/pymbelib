@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import math
+from struct import Struct
 
 from .const import DEFAULT_AMPLITUDE_THRESHOLD, DEFAULT_LOCAL_ENERGY
 
@@ -33,6 +34,7 @@ class MbeParms:
     tone_phase: int = 0
     tone_phase2: int = 0
     phase_correction: bool = True
+    dstar_error_level: float = 0.0
 
     @property
     def repeat(self) -> int:
@@ -49,6 +51,7 @@ def reset_adaptive_smoothing(mp: MbeParms) -> None:
     mp.local_energy = DEFAULT_LOCAL_ENERGY
     mp.amplitude_threshold = DEFAULT_AMPLITUDE_THRESHOLD
     mp.error_rate = 0.0
+    mp.dstar_error_level = 0.0
     mp.error_count_total = 0
     mp.error_count4 = 0
     mp.repeat_count = 0
@@ -96,6 +99,7 @@ def copy_mbe_parms(src: MbeParms, dst: MbeParms) -> None:
     dst.local_energy = src.local_energy
     dst.amplitude_threshold = src.amplitude_threshold
     dst.error_rate = src.error_rate
+    dst.dstar_error_level = src.dstar_error_level
     dst.error_count_total = src.error_count_total
     dst.error_count4 = src.error_count4
     dst.muting_threshold = src.muting_threshold
@@ -118,6 +122,17 @@ def last_mbe_parms(cur_mp: MbeParms, prev_mp: MbeParms) -> None:
 use_last_mbe_parms = last_mbe_parms
 
 
+_FLOAT = Struct("f")
+
+
+def _float32(value: float) -> float:
+    """Match the separate binary32 roundings used for upstream decisions."""
+    return float(_FLOAT.unpack(_FLOAT.pack(value))[0])
+
+
+_DECAY = _float32(0.95)
+
+
 def update_error_stats(
     mp: MbeParms,
     total_errors: int,
@@ -128,7 +143,9 @@ def update_error_stats(
     """Update IIR bit-error rate and frame error counters on ``mp``."""
     mp.error_count_total = total_errors
     mp.error_count4 = c4_errors
-    mp.error_rate = 0.95 * mp.error_rate + rate_scale * total_errors
+    previous = _float32(_DECAY * _float32(mp.error_rate))
+    increment = _float32(_float32(rate_scale) * total_errors)
+    mp.error_rate = _float32(previous + increment)
 
 
 def spectral_amp_enhance_with_rm0(cur_mp: MbeParms, *, high_band_gain: float = 1.0) -> float:

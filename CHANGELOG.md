@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Updated the decoder reference to [mbelib-neo v2.6.16](https://github.com/arancormonk/mbelib-neo/releases/tag/v2.6.16).
+
+### Changed
+
+- AMBE frame decoders count protected parity errors and weight soft corrections
+  by reliability. `decode_ambe_soft_bits` exposes the channel verdict. Rejected
+  frames skip parameter decoding to preserve the last good prediction.
+- `ProcessFlag` numeric values now match the upstream flags. Applications
+  persisting old integer masks should migrate them using the old flag names.
+- D-STAR packing now generates scrambled C1 parity in spare bit 24.
+  `pack_dstar_bytes` rejects malformed or nonbinary 4x24 frames.
+- The AMBE burst recovery benchmark now flips confident bits so the new
+  weighted counters record a burst. Its input digest changes.
+
+### Fixed
+
+- Bound the spectral predictor's upper tap and correct the IMBE G5 step at
+  23 harmonics. Use separate single-precision roundings for error-rate
+  decisions and the adaptive IMBE channel repeat threshold.
+- Apply the D-STAR accumulated error level to hard input only.
+
+### Performance
+
+- Mix unvoiced oscillators in bounded batches while preserving sample
+  accumulation order. Reuse Golay codebooks and skip weighted searches
+  when only one set of bit changes can improve on the hard decision.
+
 ## [0.2.1] - 2026-12-19
 
 ### Added

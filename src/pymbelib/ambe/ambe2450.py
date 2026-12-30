@@ -288,6 +288,7 @@ def process_ambe3600x2450_soft_frame_f(
         prev_mp,
         prev_mp_enhanced,
         decode_ambe2450_parms,
+        dstar=False,
         uvquality=uvquality,
         rng=rng,
         tone_synthesizer=_synthesize_ambe2450_tone_frame,

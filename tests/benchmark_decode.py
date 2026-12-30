@@ -229,10 +229,12 @@ def build_scenario_inputs(codec: Codec, scenario: str) -> tuple[str, list[Any], 
         return "soft", [_inject_c0_errors(f, (pos0, pos1), 0) for f in soft_clean], meta
     if scenario == "soft_burst_recovery":
         # Four heavily corrupted frames followed by four clean recovery frames.
-        corrupted = [_inject_c0_errors(f, (pos0, pos1), 0) for f in soft_clean]
+        # Erasures cost zero in AMBE. Use confident flips to exercise recovery.
+        weight = 255 if codec.width == 49 else 0
+        corrupted = [_inject_c0_errors(f, (pos0, pos1), weight) for f in soft_clean]
         meta["injection"] = {
             "positions": [pos0, pos1],
-            "reliability": 0,
+            "reliability": weight,
             "burst_frames": 4,
             "recovery_frames": 4,
         }
@@ -279,7 +281,13 @@ def measure(
     elif input_kind == "hard":
         us, stats = time_stream(decoder.decode_frame, frames, cycles, scenario)
     elif input_kind == "soft":
-        us, stats = time_stream(decoder.decode_soft_frame, frames, cycles, scenario)
+        us, stats = time_stream(
+            decoder.decode_soft_frame,
+            frames,
+            cycles,
+            scenario,
+            ambe_payloads=_payload_bits(codec) if codec.width == 49 else None,
+        )
     elif input_kind == "repeat_mute":
         us, stats = time_repeat_mute(decoder.decode_data, frames, cycles, scenario)
     else:
@@ -292,14 +300,26 @@ def time_stream(
     frames: list[T],
     cycles: int,
     scenario: str = "data",
+    *,
+    ambe_payloads: list[list[int]] | None = None,
 ) -> tuple[float, WarmupStats]:
     status_counts: Counter[str] = Counter()
     c0_errors = 0
     total_errors = 0
     saw_error = False
     recovery_frames: list[int] = []
+    zero_cost = ambe_payloads is not None and scenario in (
+        "soft_single_error",
+        "soft_multi_error",
+        "soft_erasure",
+    )
     for i, frame in enumerate(frames):
         result = decode(frame)
+        if ambe_payloads is not None:
+            # Compare both corrected words directly. D-STAR bit 24 is parity.
+            expected = ambe_payloads[i % len(ambe_payloads)]
+            if not isinstance(result, DecodedFrame) or result.bits[:24] != expected[:24]:
+                raise ValueError(f"AMBE channel correction failed for {scenario}")
         if len(result.samples) != 160:
             raise ValueError(f"Unexpected sample length for {scenario} frame {i}")
         status = result.status or "ok"
@@ -320,7 +340,13 @@ def time_stream(
         total_errors=total_errors,
         recovery_frames=recovery_frames,
     )
-    _validate_warmup(scenario, stats, len(frames))
+    if zero_cost:
+        # A total weight of 0, 32 or 64 rounds to zero. Verify the flipped
+        # C0 data bits were actually repaired in spite of that zero count.
+        if stats.total_errors or stats.c0_errors or stats.status_counts != {"ok": len(frames)}:
+            raise ValueError(f"Unexpected AMBE soft-decision verdict for {scenario}: {stats}")
+    else:
+        _validate_warmup(scenario, stats, len(frames))
 
     start = perf_counter_ns()
     for _ in range(cycles):

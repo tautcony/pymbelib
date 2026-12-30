@@ -30,6 +30,7 @@ from ..core import (
     xor_prng_rows,
     xor_prng_soft_rows,
 )
+from ..core.parms import _float32
 from ..ecc import (
     SoftBit,
     golay2312,
@@ -337,6 +338,7 @@ def process_imbe4400_data_f(
     rng: random.Random | None = None,
     *,
     c4_errs: int = 0,
+    c0_valid: bool = False,
     use_p25_pitch_grid: bool = True,
 ) -> DecodedDataFloat:
     """Decode 88-bit ``imbe_d`` and synthesize 160 float audio samples."""
@@ -347,7 +349,14 @@ def process_imbe4400_data_f(
 
     bad = decode_imbe4400_parms(imbe_d, cur_mp, prev_mp, use_p25_pitch_grid=use_p25_pitch_grid)
 
-    if bad == 1 or errs >= 4 or errs2 > 5:
+    # TIA-102.BABA 7.7 uses the channel C0 count and the updated error rate.
+    # Keep the legacy fallback for callers providing unframed parameters.
+    if c0_valid:
+        threshold = _float32(10.0 + _float32(40.0 * cur_mp.error_rate))
+        repeat = errs >= 2 and errs2 >= threshold
+    else:
+        repeat = errs >= 4 or errs2 > 5
+    if bad == 1 or repeat:
         use_last_mbe_parms(cur_mp, prev_mp)
         cur_mp.error_rate = prev_mp.error_rate
         cur_mp.muting_threshold = _IMBE_MUTING_THRESHOLD
@@ -428,6 +437,7 @@ def process_imbe7200x4400_frame_f(
         uvquality=uvquality,
         rng=rng,
         c4_errs=c4_errs,
+        c0_valid=True,
         use_p25_pitch_grid=True,
     )
     return DecodedFrameFloat(aout_buf, imbe_d, errs, errs2, status)
@@ -456,6 +466,7 @@ def process_imbe7200x4400_soft_frame_f(
         uvquality=uvquality,
         rng=rng,
         c4_errs=c4_errs,
+        c0_valid=True,
         use_p25_pitch_grid=True,
     )
     return DecodedFrameFloat(aout_buf, imbe_d, errs, errs2, status)

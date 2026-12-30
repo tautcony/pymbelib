@@ -223,6 +223,7 @@ def process_imbe7100x4400_frame_f(
         uvquality=uvquality,
         rng=rng,
         c4_errs=c4_errs,
+        c0_valid=True,
         use_p25_pitch_grid=False,
     )
     return DecodedFrameFloat(aout_buf, imbe_d, errs, errs2, status)
@@ -252,6 +253,7 @@ def process_imbe7100x4400_soft_frame_f(
         uvquality=uvquality,
         rng=rng,
         c4_errs=c4_errs,
+        c0_valid=True,
         use_p25_pitch_grid=False,
     )
     return DecodedFrameFloat(aout_buf, imbe_d, errs, errs2, status)

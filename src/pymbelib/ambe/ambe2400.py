@@ -19,6 +19,7 @@ from ..core import (
     MbeParms,
     build_idct_cos_table,
     extract_bits,
+    extract_int_msb,
     float_to_short,
     is_valid_dstar_tone_id,
     synthesize_tone_dstar_f,
@@ -50,6 +51,7 @@ from .common import (
     update_ambe_log2_amplitudes,
 )
 from .dstar import unpack_dstar_bytes
+from .soft import _c1_sequence
 
 # Tone index lookup tables for bits 5-7 of AMBE-2400 tone frames.
 _T7_TAB = (1, 0, 0, 0, 0, 1, 1, 1)
@@ -81,7 +83,14 @@ ecc_ambe3600x2400_c0 = ecc_ambe3600_c0
 demodulate_ambe3600x2400_data = demodulate_ambe3600_data
 modulate_ambe3600x2400_data = demodulate_ambe3600_data
 ecc_ambe3600x2400_data = ecc_ambe3600_data
-pack_ambe3600x2400_frame = pack_ambe3600_frame
+
+
+def pack_ambe3600x2400_frame(ambe_d: Sequence[int]) -> list[list[int]]:
+    """Pack D-STAR, replacing spare bit 24 with the scrambled C1 parity bit."""
+    frame = pack_ambe3600_frame(ambe_d)
+    mask = _c1_sequence(extract_int_msb(ambe_d[:12]))
+    frame[2][10] = (sum(frame[1]) ^ mask.bit_count()) & 1
+    return frame
 
 
 @dataclass(frozen=True, slots=True)
@@ -206,6 +215,7 @@ def process_ambe2400_data_f(
         errs2=errs2,
         uvquality=uvquality,
         rng=rng,
+        dstar=True,
         tone_synthesizer=_synthesize_dstar_tone_frame,
     )
 
@@ -251,6 +261,7 @@ def process_ambe3600x2400_frame_f(
         decode_ambe2400_parms,
         uvquality=uvquality,
         rng=rng,
+        dstar=True,
         tone_synthesizer=_synthesize_dstar_tone_frame,
     )
 
@@ -272,6 +283,7 @@ def process_ambe3600x2400_soft_frame_f(
         decode_ambe2400_parms,
         uvquality=uvquality,
         rng=rng,
+        dstar=True,
         tone_synthesizer=_synthesize_dstar_tone_frame,
     )
 
@@ -293,6 +305,7 @@ def process_ambe3600x2400_frame(
         decode_ambe2400_parms,
         uvquality=uvquality,
         rng=rng,
+        dstar=True,
         tone_synthesizer=_synthesize_dstar_tone_frame,
     )
 

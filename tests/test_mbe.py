@@ -38,12 +38,13 @@ from pymbelib import (
     synthesize_tone_f,
     update_error_stats,
 )
+from pymbelib.core.common import interpolate_prev_log2_ml
 from pymbelib.core.const import WS
 from pymbelib.core.synth import _PHASE_MIN_MAG, _regenerate_voiced_phases
 
 
 def test_version_and_parms_aliases() -> None:
-    assert print_version() == MBELIB_VERSION == "2.6.15"
+    assert print_version() == MBELIB_VERSION == "2.6.16"
     assert max_frame_repeats() == 4
 
     mp = MbeParms()
@@ -61,6 +62,14 @@ def test_float_to_short_headroom_and_nearest() -> None:
     # Full-scale nearest with halves away from zero.
     nearest_buf = [0.0, 0.5 / 7.0, -0.5 / 7.0, 10000.0, -10000.0, float("nan")]
     assert float_to_short_nearest(nearest_buf) == [0, 1, -1, 32767, -32768, 0]
+
+
+def test_prediction_stops_at_last_initialized_harmonic() -> None:
+    prev = MbeParms(L=23)
+    prev.log2Ml[23] = 1.25
+    prev.log2Ml[24] = math.nan
+    interp, total = interpolate_prev_log2_ml(MbeParms(L=23), prev)
+    assert interp[-1] == total == 1.25
 
 
 def test_spectral_amp_enhance_preserves_energy_and_sanitizes() -> None:
@@ -157,6 +166,11 @@ def test_tone_synthesis_ambe2450_and_dstar() -> None:
     assert max(abs(x) for x in ds_f) > 100.0
     assert max(abs(x) for x in ds_i) > 100
     assert synthesize_tone_dstar_f(250, 220) == [0.0] * 160
+
+
+def test_soft_rejection_flag_mask() -> None:
+    flags = ProcessFlag.SOFT_INPUT | ProcessFlag.C0_VALID | ProcessFlag.SOFT_REJECTED
+    assert int(flags) == 0x0803
 
 
 def test_process_result_formatting() -> None:

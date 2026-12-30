@@ -90,6 +90,37 @@ soft_frame = [soft_bits_from_hard(row, reliability=200) for row in hard_frame]
 result = decoder.decode_soft_frame(soft_frame)
 ```
 
+### AMBE channel decisions
+
+Use `decode_ambe_soft_bits` to inspect a channel frame without advancing the
+decoder's speech history. The stateful `decode_soft_frame` method performs
+the same check automatically before synthesis.
+
+```python
+from pymbelib import (
+    ProcessFlag,
+    decode_ambe_soft_bits,
+    pack_ambe3600x2450_frame,
+    soft_bits_from_hard,
+)
+
+frame = pack_ambe3600x2450_frame([0] * 49)
+soft = [soft_bits_from_hard(row) for row in frame]
+bits, result = decode_ambe_soft_bits(soft, dstar=False)
+rejected = bool(result.flags & ProcessFlag.SOFT_REJECTED)
+```
+
+For D-STAR, pass `dstar=True`. The D-STAR packer replaces spare bit 24 with
+scrambled C1 parity. The decoder returns that bit as received. AMBE-2450
+uses the same position for a speech parameter.
+
+AMBE frame error counts include protected parity cells. Soft input uses
+the sum of changed reliabilities per codeword, divided by 255 and rounded
+to the nearest integer. A correction can therefore cost zero. Check
+`SOFT_REJECTED` for the channel verdict and the decoded audio frame's
+`status` for repeat or mute decisions. The standalone ECC functions retain
+their own return conventions.
+
 ### Direct Tone Synthesis
 
 ```python
@@ -124,6 +155,7 @@ pymbelib/
 │   ├── ambe/                 # AMBE-2400 (D-STAR) & AMBE-2450 (AMBE+2)
 │   │   ├── __init__.py
 │   │   ├── common.py         # Shared AMBE-3600 framing, PRNG & IDCT pipeline
+│   │   ├── soft.py           # AMBE soft channel decisions and error counts
 │   │   ├── dstar.py          # Canonical 9-byte D-STAR interleaving & pack/unpack
 │   │   ├── ambe2400.py       # AMBE-3600x2400 (D-STAR) decoder
 │   │   ├── ambe2400_const.py # AMBE-2400 lookup tables

@@ -49,6 +49,10 @@ def pack_dstar_bytes(ambe_fr: Sequence[Sequence[int]]) -> bytes:
     Uses the canonical ``dstar_dW`` / ``dstar_dX`` interleaving map and LSB-first
     bit order per byte from ``mbelib-neo/src/ambe/dstar_frame.c``.
     """
+    if len(ambe_fr) != 4 or any(
+        len(row) != 24 or any(b not in (0, 1) for b in row) for row in ambe_fr
+    ):
+        raise ValueError("Expected a 4x24 D-STAR frame of binary cells")
     out = bytearray(DSTAR_FRAME_BYTES)
     for i in range(72):
         if ambe_fr[DSTAR_DW[i]][DSTAR_DX[i]] & 1:

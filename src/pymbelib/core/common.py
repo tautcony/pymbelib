@@ -27,11 +27,17 @@ class ProcessFlag(IntFlag):
     """Structured frame outcome flags matching ``mbe_process_result.flags``."""
 
     NONE = 0
-    ERASURE = 1 << 0
-    TONE = 1 << 1
-    REPEAT = 1 << 2
-    MUTE = 1 << 3
-    SILENCE = 1 << 4
+    SOFT_INPUT = 0x0001
+    C0_VALID = 0x0002
+    C4_VALID = 0x0004
+    TONE = 0x0010
+    ERASURE = 0x0020
+    REPEAT = 0x0040
+    MUTE = 0x0080
+    SILENCE = 0x0100
+    PROVOICE = 0x0200
+    C0_UNCORRECTABLE = 0x0400
+    SOFT_REJECTED = 0x0800
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,7 +190,7 @@ def interpolate_prev_log2_ml(
     interp = [0.0] * (L + 1)
     sum_interp = 0.0
     ratio_l = prev_L / L
-    max_k = len(prev_log2Ml) - 1
+    max_k = max(prev_L, L)
     for l in range(1, L + 1):
         flok = ratio_l * l
         intk = int(flok)

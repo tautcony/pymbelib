@@ -14,6 +14,7 @@ from ..core import (
     DecodedFrameFloat,
     FrameStatus,
     MbeParms,
+    ProcessFlag,
     apply_adaptive_smoothing,
     build_idct_cos_table,
     extract_int_msb,
@@ -27,19 +28,17 @@ from ..core import (
     update_error_stats,
     use_last_mbe_parms,
     xor_prng_rows,
-    xor_prng_soft_rows,
 )
-from ..ecc import (
-    SoftBit,
-    golay2312,
-    golay2312_encode,
-    golay2312_soft,
-    golay2412_encode,
-    golay2412_soft,
-)
+from ..core.parms import _float32
+from ..ecc import SoftBit, check_golay_block, golay2312_encode, golay2412_encode
+from ..ecc.const import GOLAY2312_CODEBOOK, GOLAY2412_CODEBOOK
+from ..ecc.hard import _pack_lsb_bits, _unpack_lsb_bits
+from .soft import decode_ambe_soft_bits
 
 AMBE_DATA_BITS = 49
 _AMBE_C1_ROWS = ((1, 23),)
+_DSTAR_MUTE_DECAY = _float32(0.99)
+_DSTAR_MUTE_LEVEL = 510.0
 
 # 8-point IDCT for Gm[2..8] (Gm[1] is always 0.0; ak = 2.0 for m >= 2).
 IDCT8_COS: tuple[tuple[float, ...], ...] = build_idct_cos_table(8, start_k=2)
@@ -49,20 +48,11 @@ RCONST = 1.0 / (2.0 * math.sqrt(2.0))
 
 
 def ecc_ambe3600_c0(ambe_fr: list[list[int]]) -> int:
-    """Apply Golay(23,12) error correction to C0 of an AMBE-3600 frame in-place."""
-    out_bits, errs = golay2312(ambe_fr[0][1:24])
-    ambe_fr[0][1:24] = out_bits
-    return errs
-
-
-def ecc_ambe3600_c0_soft(ambe_fr: list[list[SoftBit]]) -> int:
-    """Apply soft-decision Golay(24,12) error correction to C0 in-place."""
-    out_bits, errs = golay2412_soft(ambe_fr[0][:24])
-    ambe_fr[0][:24] = [
-        SoftBit(bit=b, reliability=sb.reliability)
-        for b, sb in zip(out_bits, ambe_fr[0][:24], strict=False)
-    ]
-    return errs
+    """Correct the complete extended Golay word, counting parity cells too."""
+    received = _pack_lsb_bits(ambe_fr[0], 24)
+    word = GOLAY2412_CODEBOOK[check_golay_block(received >> 1)]
+    ambe_fr[0][:24] = _unpack_lsb_bits(word, 24)
+    return (received ^ word).bit_count()
 
 
 def demodulate_ambe3600_data(ambe_fr: list[list[int]]) -> None:
@@ -71,31 +61,15 @@ def demodulate_ambe3600_data(ambe_fr: list[list[int]]) -> None:
     xor_prng_rows(ambe_fr, c0_data, _AMBE_C1_ROWS)
 
 
-def demodulate_ambe3600_soft_data(ambe_fr: list[list[SoftBit]]) -> None:
-    """Demodulate soft-decision C1 row using the C0-seeded PRNG."""
-    c0_data = extract_int_msb(sb.bit for sb in reversed(ambe_fr[0][12:24]))
-    xor_prng_soft_rows(ambe_fr, c0_data, _AMBE_C1_ROWS)
-
-
 def ecc_ambe3600_data(ambe_fr: list[list[int]]) -> tuple[list[int], int]:
     """Extract 49-bit ``ambe_d`` from ``ambe_fr[4][24]``, applying Golay(23,12) to C1."""
     c0_bits = [b & 1 for b in reversed(ambe_fr[0][12:24])]
-    gout, errs = golay2312(ambe_fr[1][:23])
-    c1_bits = list(reversed(gout[11:23]))
+    received = _pack_lsb_bits(ambe_fr[1], 23)
+    data = check_golay_block(received)
+    errs = (received ^ GOLAY2312_CODEBOOK[data]).bit_count()
+    c1_bits = [(data >> i) & 1 for i in range(11, -1, -1)]
     c2_bits = [b & 1 for b in reversed(ambe_fr[2][:11])]
     c3_bits = [b & 1 for b in reversed(ambe_fr[3][:14])]
-    return [*c0_bits, *c1_bits, *c2_bits, *c3_bits], errs
-
-
-def ecc_ambe3600_soft_data(
-    ambe_fr: list[list[SoftBit]],
-) -> tuple[list[int], int]:
-    """Extract 49-bit ``ambe_d`` from soft ``ambe_fr[4][24]`` with soft Golay(23,12)."""
-    c0_bits = [sb.bit for sb in reversed(ambe_fr[0][12:24])]
-    gout, errs = golay2312_soft(ambe_fr[1][:23])
-    c1_bits = list(reversed(gout[11:23]))
-    c2_bits = [sb.bit for sb in reversed(ambe_fr[2][:11])]
-    c3_bits = [sb.bit for sb in reversed(ambe_fr[3][:14])]
     return [*c0_bits, *c1_bits, *c2_bits, *c3_bits], errs
 
 
@@ -209,7 +183,10 @@ def process_ambe_data_f(
     uvquality: int = 3,
     rng: random.Random | None = None,
     *,
+    dstar: bool = False,
     tone_synthesizer: Callable[[Sequence[int], MbeParms], list[float]] | None = None,
+    frame_rejected: bool | None = None,
+    soft_input: bool = False,
     rate_scale: float = 0.001064,
     muting_threshold: float = 0.096,
 ) -> DecodedDataFloat:
@@ -219,7 +196,14 @@ def process_ambe_data_f(
     cur_mp.muting_threshold = muting_threshold
     update_error_stats(cur_mp, errs2, rate_scale=rate_scale)
 
-    status = decode_parms(ambe_d, cur_mp, prev_mp)
+    if dstar:
+        level = prev_mp.dstar_error_level
+        if not 0 <= level <= 2**20:
+            level = 0.0
+        cur_mp.dstar_error_level = _float32(_float32(_DSTAR_MUTE_DECAY * level) + errs2)
+
+    # A rejected channel frame must not change prediction or start a tone.
+    status = FrameStatus.VOICE if frame_rejected else decode_parms(ambe_d, cur_mp, prev_mp)
 
     if status == FrameStatus.ERROR:
         err_chars.append("E")
@@ -240,6 +224,7 @@ def process_ambe_data_f(
         prev_mp.tone_phase = cur_mp.tone_phase
         prev_mp.tone_phase2 = cur_mp.tone_phase2
         prev_mp.repeat_count = 0
+        prev_mp.dstar_error_level = cur_mp.dstar_error_level
         prev_mp.error_rate = cur_mp.error_rate
         return DecodedDataFloat(aout_buf, "".join(err_chars))
 
@@ -253,31 +238,39 @@ def process_ambe_data_f(
             rng=rng,
             high_band_gain=HIGH_BAND_GAIN_AMBE,
         )
+        prev_mp.dstar_error_level = cur_mp.dstar_error_level
         prev_mp.error_rate = cur_mp.error_rate
         prev_mp.repeat_count = 0
         return DecodedDataFloat(aout_buf, "".join(err_chars))
 
     # FrameStatus.VOICE
-    if errs >= 4 or errs2 > 3:
+    if frame_rejected or (frame_rejected is None and (errs >= 4 or errs2 > 3)):
+        rate, level = cur_mp.error_rate, cur_mp.dstar_error_level
         use_last_mbe_parms(cur_mp, prev_mp)
-        cur_mp.error_rate = prev_mp.error_rate
+        cur_mp.error_rate, cur_mp.dstar_error_level = rate, level
+        cur_mp.error_count_total = errs2
+        cur_mp.error_count4 = 0
         cur_mp.muting_threshold = muting_threshold
-        update_error_stats(cur_mp, errs2, rate_scale=rate_scale)
         cur_mp.repeat_count = prev_mp.repeat_count + 1
         err_chars.append("R")
     else:
         cur_mp.repeat_count = 0
 
-    if cur_mp.repeat_count >= MAX_FRAME_REPEATS or cur_mp.error_rate > cur_mp.muting_threshold:
+    rate_mute = cur_mp.error_rate > cur_mp.muting_threshold
+    if dstar:
+        rate_mute = not soft_input and cur_mp.dstar_error_level > _DSTAR_MUTE_LEVEL
+    if cur_mp.repeat_count >= MAX_FRAME_REPEATS or rate_mute:
         err_chars.append("M")
         aout_buf = synthesize_comfort_noise_f(cur_mp)
         saved_swn = cur_mp.swn
         saved_er = cur_mp.error_rate
+        saved_level = cur_mp.dstar_error_level
         init_mbe_parms(cur_mp, prev_mp, prev_mp_enhanced)
         cur_mp.swn = saved_swn
         prev_mp.swn = saved_swn
         cur_mp.error_rate = saved_er
         prev_mp.error_rate = saved_er
+        cur_mp.dstar_error_level = prev_mp.dstar_error_level = saved_level
         return DecodedDataFloat(aout_buf, "".join(err_chars))
 
     apply_adaptive_smoothing(cur_mp, prev_mp)
@@ -301,6 +294,7 @@ def process_ambe_frame_f(
     uvquality: int = 3,
     rng: random.Random | None = None,
     *,
+    dstar: bool = False,
     tone_synthesizer: Callable[[Sequence[int], MbeParms], list[float]] | None = None,
 ) -> DecodedFrameFloat:
     """Shared AMBE-3600 frame loop (C0 ECC -> demod -> C1 ECC -> synthesis)."""
@@ -314,10 +308,12 @@ def process_ambe_frame_f(
         prev_mp,
         prev_mp_enhanced,
         decode_parms,
+        frame_rejected=errs >= 4,
         errs=errs,
         errs2=errs2,
         uvquality=uvquality,
         rng=rng,
+        dstar=dstar,
         tone_synthesizer=tone_synthesizer,
     )
     return DecodedFrameFloat(aout_buf, ambe_d, errs, errs2, status)
@@ -332,23 +328,26 @@ def process_ambe_soft_frame_f(
     uvquality: int = 3,
     rng: random.Random | None = None,
     *,
+    dstar: bool,
     tone_synthesizer: Callable[[Sequence[int], MbeParms], list[float]] | None = None,
 ) -> DecodedFrameFloat:
     """Shared AMBE-3600 soft-decision frame loop."""
-    errs = ecc_ambe3600_c0_soft(ambe_fr)
-    demodulate_ambe3600_soft_data(ambe_fr)
-    ambe_d, c1_errs = ecc_ambe3600_soft_data(ambe_fr)
-    errs2 = errs + c1_errs
+    ambe_d, verdict = decode_ambe_soft_bits(ambe_fr, dstar=dstar)
+    errs, errs2 = verdict.c0_errors, verdict.total_errors
+    rejected = bool(verdict.flags & ProcessFlag.SOFT_REJECTED) or (not dstar and errs >= 4)
     aout_buf, status = process_ambe_data_f(
         ambe_d,
         cur_mp,
         prev_mp,
         prev_mp_enhanced,
         decode_parms,
+        frame_rejected=rejected,
+        soft_input=True,
         errs=errs,
         errs2=errs2,
         uvquality=uvquality,
         rng=rng,
+        dstar=dstar,
         tone_synthesizer=tone_synthesizer,
     )
     return DecodedFrameFloat(aout_buf, ambe_d, errs, errs2, status)
@@ -363,6 +362,7 @@ def process_ambe_frame(
     uvquality: int = 3,
     rng: random.Random | None = None,
     *,
+    dstar: bool = False,
     tone_synthesizer: Callable[[Sequence[int], MbeParms], list[float]] | None = None,
 ) -> DecodedFrame:
     """Shared AMBE-3600 frame loop returning 160 int16 PCM samples."""
@@ -374,6 +374,7 @@ def process_ambe_frame(
         decode_parms,
         uvquality=uvquality,
         rng=rng,
+        dstar=dstar,
         tone_synthesizer=tone_synthesizer,
     )
     return DecodedFrame(float_to_short(float_buf), ambe_d, errs, errs2, status)
