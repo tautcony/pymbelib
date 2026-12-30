@@ -60,12 +60,6 @@ def synthesize_comfort_noise(mp: MbeParms | None = None) -> list[int]:
     return float_to_short(synthesize_comfort_noise_f(mp))
 
 
-def _unvoiced_noise(rng: random.Random | None) -> float:
-    if rng is not None:
-        return rng.uniform(-1.0, 1.0)
-    return random.uniform(-1.0, 1.0)
-
-
 def _regenerate_voiced_phases(cur_mp: MbeParms, prev_mp: MbeParms) -> None:
     """Accumulate phases in PSIl and optionally blend neighboring voiced phases in PHIl."""
     L = cur_mp.L
@@ -114,6 +108,24 @@ def _regenerate_voiced_phases(cur_mp: MbeParms, prev_mp: MbeParms) -> None:
                 if mag > min_mag:
                     reg_phi = atan2(acc_im, acc_re)
                     PHIl[l] = blend_keep * PSIl[l] + blend_reg * reg_phi
+
+
+def _mix_unvoiced(
+    out: list[float],
+    window: tuple[tuple[int, float, float], ...],
+    oscillators: list[tuple[float, float, float]],
+) -> None:
+    """Accumulate each sample locally, preserving oscillator order and rounding."""
+    cos = math.cos
+    for n, t, w in window:
+        sample = out[n]
+        if w == 1.0:
+            for amp, phase, freq in oscillators:
+                sample += amp * cos(phase + freq * t)
+        else:
+            for amp, phase, freq in oscillators:
+                sample += w * amp * cos(phase + freq * t)
+        out[n] = sample
 
 
 def synthesize_speech_f(
@@ -188,27 +200,27 @@ def synthesize_speech_f(
                     out[n] += w * c_m * cos(c_phi + cw0l * t)
 
     uv_scale = 1.0 / math.sqrt(uvquality)
-    for l in range(1, L + 1):
-        if Vl[l] == 0 and Ml[l] > 0.0 and (w0 * l) < math.pi:
-            amp = Ml[l] * uv_scale
-            for q in range(uvquality):
-                freq = w0 * (l + (q + 0.5) / uvquality - 0.5)
-                if freq <= 0.0 or freq >= math.pi:
-                    continue
-                rand_phase = _unvoiced_noise(rng) * two_pi
-                for n, t, w in _CURRENT_WINDOW:
-                    out[n] += w * amp * cos(rand_phase + freq * t)
+    uniform = rng.uniform if rng is not None else random.uniform
+    for count, voiced, magnitudes, fundamental, window in (
+        (L, Vl, Ml, w0, _CURRENT_WINDOW),
+        (prev_L, prev_Vl, prev_Ml, prev_w0, _PREVIOUS_WINDOW),
+    ):
+        oscillators = []
+        for l in range(1, count + 1):
+            if voiced[l] == 0 and magnitudes[l] > 0.0 and (fundamental * l) < math.pi:
+                amp = magnitudes[l] * uv_scale
+                for q in range(uvquality):
+                    freq = fundamental * (l + (q + 0.5) / uvquality - 0.5)
+                    if freq <= 0.0 or freq >= math.pi:
+                        continue
+                    oscillators.append((amp, uniform(-1.0, 1.0) * two_pi, freq))
 
-    for l in range(1, prev_L + 1):
-        if prev_Vl[l] == 0 and prev_Ml[l] > 0.0 and (prev_w0 * l) < math.pi:
-            amp = prev_Ml[l] * uv_scale
-            for q in range(uvquality):
-                freq = prev_w0 * (l + (q + 0.5) / uvquality - 0.5)
-                if freq <= 0.0 or freq >= math.pi:
-                    continue
-                rand_phase = _unvoiced_noise(rng) * two_pi
-                for n, t, w in _PREVIOUS_WINDOW:
-                    out[n] += w * amp * cos(rand_phase + freq * t)
+                # Bound temporary storage even at maximum uvquality.
+                if len(oscillators) >= 128:
+                    _mix_unvoiced(out, window, oscillators)
+                    oscillators.clear()
+        if oscillators:
+            _mix_unvoiced(out, window, oscillators)
 
     inv_seven = 1.0 / 7.0
     clip_lim = MBE_FLOAT_MAX_HEADROOM

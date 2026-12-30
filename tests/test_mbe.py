@@ -38,6 +38,7 @@ from pymbelib import (
     synthesize_tone_f,
     update_error_stats,
 )
+from pymbelib.core.const import WS
 from pymbelib.core.synth import _PHASE_MIN_MAG, _regenerate_voiced_phases
 
 
@@ -258,6 +259,30 @@ def test_unvoiced_synthesis_uvquality_and_rng_state(uvq: int) -> None:
     assert rng1.getstate() == rng2.getstate()
     assert len(out1) == 160
     assert all(math.isfinite(x) for x in out1)
+
+
+def test_unvoiced_batches_match_scalar_accumulation() -> None:
+    cur = MbeParms(L=17, w0=0.09)
+    prev = MbeParms(L=19, w0=0.08)
+    cur.Ml[1:18] = [2.5] * 17
+    prev.Ml[1:20] = [1.5] * 19
+    quality = 8
+    rng = random.Random(52)
+    reference_rng = random.Random(52)
+    actual = synthesize_speech_f(cur, prev, uvquality=quality, rng=rng)
+
+    # The decoder stores the enhanced current frame in prev after synthesis.
+    expected = [0.0] * 160
+    for magnitudes, w0, offset in ((prev.Ml[1:18], cur.w0, 0), ([1.5] * 19, 0.08, 160)):
+        for l, magnitude in enumerate(magnitudes, 1):
+            amp = magnitude * (1.0 / math.sqrt(quality))
+            for q in range(quality):
+                freq = w0 * (l + (q + 0.5) / quality - 0.5)
+                phase = reference_rng.uniform(-1.0, 1.0) * (2.0 * math.pi)
+                for n in range(160):
+                    expected[n] += WS[n + offset] * amp * math.cos(phase + freq * n)
+    assert actual == [sample * (1.0 / 7.0) for sample in expected]
+    assert rng.getstate() == reference_rng.getstate()
 
 
 def test_unvoiced_synthesis_silence_and_nyquist_boundary() -> None:

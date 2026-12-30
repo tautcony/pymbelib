@@ -349,3 +349,14 @@ def test_hamming_tie_uses_data_bit_index_after_equal_diffs() -> None:
     out, diffs = hamming1511_soft(bits)
     assert sum(bit << i for i, bit in enumerate(out)) == 0x13BF
     assert diffs == 2
+
+
+@pytest.mark.parametrize("second", [1, 2, 3])
+@pytest.mark.parametrize("weight", [0, 32, 128])
+def test_soft_search_cheapest_pair_must_be_valid(second: int, weight: int) -> None:
+    # Seed differs at bit 4. The two cheapest flips may or may not fix the syndrome.
+    received = 1 << 4
+    bits = [SoftBit((received >> i) & 1, 255) for i in range(15)]
+    bits[0] = bits[second] = SoftBit(0, weight)
+    expected = _reference_soft_search(received, 0, bits, HAMMING_CODEBOOK, 15)
+    assert _soft_search(received, 0, bits, HAMMING_CODEBOOK, 15, 3) == expected

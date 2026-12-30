@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from .const import (
-    GOLAY_GENERATOR,
+    GOLAY2312_CODEBOOK,
     GOLAY_MATRIX,
     HAMMING_GENERATOR,
     HAMMING_MATRIX,
@@ -45,12 +45,9 @@ def check_golay_block(block: int) -> int:
     Returns:
         Error-corrected 12-bit data word (masked to ``0xFFF``).
     """
-    expected_parity = 0
-    for offset, gen in enumerate(GOLAY_GENERATOR):
-        if block & (1 << (_GOLAY_CODEWORD_BITS - 1 - offset)):
-            expected_parity ^= gen
-    syndrome = expected_parity ^ (block & _GOLAY_PARITY_MASK)
-    return ((block >> _GOLAY_PARITY_BITS) ^ GOLAY_MATRIX[syndrome]) & _GOLAY_DATA_MASK
+    data = (block >> _GOLAY_PARITY_BITS) & _GOLAY_DATA_MASK
+    syndrome = (GOLAY2312_CODEBOOK[data] ^ block) & _GOLAY_PARITY_MASK
+    return data ^ GOLAY_MATRIX[syndrome]
 
 
 def golay2312(in_bits: Sequence[int]) -> tuple[list[int], int]:
@@ -86,26 +83,16 @@ def golay2412(in_bits: Sequence[int]) -> tuple[list[int], int, bool]:
     if len(in_bits) < 24:
         raise ValueError(f"Expected at least 24 bits, got {len(in_bits)}")
 
-    inner_block = _pack_lsb_bits(in_bits[1:24], _GOLAY_CODEWORD_BITS)
-    original_data = (inner_block >> _GOLAY_PARITY_BITS) & _GOLAY_DATA_MASK
+    block = _pack_lsb_bits(in_bits, 24)
+    inner_block = block >> 1
     corrected_data = check_golay_block(inner_block)
-    data_errs = (original_data ^ corrected_data).bit_count()
-
-    expected_parity = 0
-    for offset, gen in enumerate(GOLAY_GENERATOR):
-        if corrected_data & (1 << (_GOLAY_DATA_BITS - 1 - offset)):
-            expected_parity ^= gen
-    parity_errs = (expected_parity ^ (inner_block & _GOLAY_PARITY_MASK)).bit_count()
-    total_inner_errs = data_errs + parity_errs
-
-    overall_parity = 0
-    for i in range(24):
-        overall_parity ^= in_bits[i] & 1
-    post_parity = overall_parity ^ (total_inner_errs & 1)
+    data_errs = ((inner_block >> _GOLAY_PARITY_BITS) ^ corrected_data).bit_count()
+    total_inner_errs = (GOLAY2312_CODEBOOK[corrected_data] ^ inner_block).bit_count()
+    post_parity = (block.bit_count() ^ total_inner_errs) & 1
     uncorrectable = total_inner_errs == 3 and post_parity == 1
 
     corrected_inner = (corrected_data << _GOLAY_PARITY_BITS) | (inner_block & _GOLAY_PARITY_MASK)
-    out = [in_bits[0] & 1, *_unpack_lsb_bits(corrected_inner, _GOLAY_CODEWORD_BITS)]
+    out = [block & 1, *_unpack_lsb_bits(corrected_inner, _GOLAY_CODEWORD_BITS)]
     return out, data_errs, uncorrectable
 
 
@@ -115,14 +102,9 @@ def golay2312_encode(data_bits: Sequence[int]) -> list[int]:
         raise ValueError(f"Expected {_GOLAY_DATA_BITS} data bits, got {len(data_bits)}")
 
     data_val = 0
-    parity = 0
-    for raw_bit, gen in zip(data_bits, GOLAY_GENERATOR, strict=False):
-        bit = raw_bit & 1
-        data_val = (data_val << 1) | bit
-        if bit:
-            parity ^= gen
-
-    block = (data_val << _GOLAY_PARITY_BITS) | (parity & _GOLAY_PARITY_MASK)
+    for raw_bit in data_bits:
+        data_val = (data_val << 1) | (raw_bit & 1)
+    block = GOLAY2312_CODEBOOK[data_val]
     return _unpack_lsb_bits(block, _GOLAY_CODEWORD_BITS)
 
 
@@ -141,16 +123,15 @@ def _decode_hamming1511(
         raise ValueError(f"Expected at least {_HAMMING_CODEWORD_BITS} bits, got {len(in_bits)}")
 
     block = _pack_lsb_bits(in_bits, _HAMMING_CODEWORD_BITS)
+    error = _hamming_error_mask(block, generator, matrix)
+    return _unpack_lsb_bits(block ^ error, _HAMMING_CODEWORD_BITS), 1 if error else 0
+
+
+def _hamming_error_mask(block: int, generator: tuple[int, ...], matrix: tuple[int, ...]) -> int:
     syndrome = 0
     for mask in generator:
         syndrome = (syndrome << 1) | ((block & mask).bit_count() & 1)
-
-    errors = 0
-    if syndrome:
-        errors = 1
-        block ^= matrix[syndrome]
-
-    return _unpack_lsb_bits(block, _HAMMING_CODEWORD_BITS), errors
+    return matrix[syndrome]
 
 
 def _encode_hamming1511(data_bits: Sequence[int], generator: Sequence[int]) -> list[int]:

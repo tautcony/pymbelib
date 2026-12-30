@@ -18,10 +18,9 @@ from .const import (
 from .hard import (
     _GOLAY_CODEWORD_BITS,
     _HAMMING_CODEWORD_BITS,
-    _decode_hamming1511,
-    _pack_lsb_bits,
+    _hamming_error_mask,
     _unpack_lsb_bits,
-    golay2312,
+    check_golay_block,
 )
 
 # Verified minimum Hamming distances of the bundled linear codebooks.
@@ -79,6 +78,13 @@ def soft_bits_from_llr(llrs: Sequence[float]) -> list[SoftBit]:
     return [soft_bit_from_llr(v) for v in llrs]
 
 
+def _pack_soft_bits(bits: Sequence[SoftBit], width: int) -> int:
+    value = 0
+    for i in range(width - 1, -1, -1):
+        value = (value << 1) | bits[i].bit
+    return value
+
+
 def _byte_costs(received: int, weights: Sequence[int]) -> list[int]:
     """Build costs indexed by candidate byte, doubling the table for each bit."""
     costs = [0]
@@ -125,8 +131,19 @@ def _soft_search(
     weights = [sb.reliability for sb in bits[:width]]
     if min_distance > 0 and diff_count < min_distance:
         need = min_distance - diff_count
-        if best_cost <= sum(sorted(weights)[:need]):
+        ordered = sorted(weights)
+        lower_bound = sum(ordered[:need])
+        if best_cost <= lower_bound:
             return hard_seed
+
+        # If even replacing the most expensive of the cheapest required flips
+        # ties or exceeds the seed cost, only that exact set can win.
+        if lower_bound - ordered[need - 1] + ordered[need] >= best_cost:
+            candidate = received
+            for i, weight in enumerate(weights):
+                if weight <= ordered[need - 1]:
+                    candidate ^= 1 << i
+            return candidate if candidate in codebook else hard_seed
 
     t0 = _byte_costs(received, weights[:8])
     t1 = _byte_costs(received >> 8, weights[8:16])
@@ -163,12 +180,8 @@ def golay2312_soft(in_bits: Sequence[SoftBit]) -> tuple[list[int], int]:
     if len(in_bits) < _GOLAY_CODEWORD_BITS:
         raise ValueError(f"golay2312_soft expects at least 23 bits, got {len(in_bits)}")
 
-    hard_in = [sb.bit for sb in in_bits[:23]]
-    hard_out, _ = golay2312(hard_in)
-    hard_data = _pack_lsb_bits(hard_out, 23) >> 11
-    hard_seed = GOLAY2312_CODEBOOK[hard_data]
-
-    received = _pack_lsb_bits(hard_in, 23)
+    received = _pack_soft_bits(in_bits, 23)
+    hard_seed = GOLAY2312_CODEBOOK[check_golay_block(received)]
     best = _soft_search(received, hard_seed, in_bits, GOLAY2312_CODEBOOK, 23, _GOLAY2312_MIN_DIST)
 
     data_mask = _DATA_MASKS[23]
@@ -186,12 +199,8 @@ def golay2412_soft(in_bits: Sequence[SoftBit]) -> tuple[list[int], int]:
     if len(in_bits) < 24:
         raise ValueError(f"golay2412_soft expects at least 24 bits, got {len(in_bits)}")
 
-    hard_in_23 = [sb.bit for sb in in_bits[1:24]]
-    hard_out_23, _ = golay2312(hard_in_23)
-    hard_data = _pack_lsb_bits(hard_out_23, 23) >> 11
-    hard_seed = GOLAY2412_CODEBOOK[hard_data]
-
-    received = _pack_lsb_bits([sb.bit for sb in in_bits[:24]], 24)
+    received = _pack_soft_bits(in_bits, 24)
+    hard_seed = GOLAY2412_CODEBOOK[check_golay_block(received >> 1)]
     best = _soft_search(received, hard_seed, in_bits, GOLAY2412_CODEBOOK, 24, _GOLAY2412_MIN_DIST)
 
     data_mask = _DATA_MASKS[24]
@@ -208,11 +217,8 @@ def _hamming1511_soft(
     if len(in_bits) < _HAMMING_CODEWORD_BITS:
         raise ValueError(f"hamming1511_soft expects at least 15 bits, got {len(in_bits)}")
 
-    hard_in = [sb.bit for sb in in_bits[:15]]
-    hard_out, _ = _decode_hamming1511(hard_in, generator, matrix)
-    hard_seed = _pack_lsb_bits(hard_out, 15)
-
-    received = _pack_lsb_bits(hard_in, 15)
+    received = _pack_soft_bits(in_bits, 15)
+    hard_seed = received ^ _hamming_error_mask(received, generator, matrix)
     best = _soft_search(received, hard_seed, in_bits, codebook, 15, _HAMMING1511_MIN_DIST)
 
     diffs = (best ^ received).bit_count()
