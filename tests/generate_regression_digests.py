@@ -13,7 +13,7 @@ import subprocess
 from typing import Any
 
 from benchmark_decode import CODECS, DEFAULT_SEED, DEFAULT_UVQUALITY, build_scenario_inputs
-from benchmark_dstar import DEFAULT_RECORDING, split_frames
+from benchmark_dstar import generate_dstar_stream, split_frames
 from pymbelib import Ambe2400Decoder, float_to_short
 from pymbelib.ambe.dstar import unpack_dstar_bytes
 
@@ -142,12 +142,11 @@ def digest_codec_scenario(
 
 
 def build_baseline(
-    recording_path: Path = DEFAULT_RECORDING,
     *,
     seed: int = DEFAULT_SEED,
     uvquality: int = DEFAULT_UVQUALITY,
 ) -> dict[str, Any]:
-    raw = recording_path.read_bytes()
+    raw = generate_dstar_stream()
     frames = split_frames(raw)
     dstar_refs: dict[str, Any] = {}
     for drop in (0, 50):
@@ -168,7 +167,7 @@ def build_baseline(
         baseline_commit=_git_commit(),
         seed=seed,
         uvquality=uvquality,
-        recording_sha256=hashlib.sha256(raw).hexdigest(),
+        dstar_input_sha256=hashlib.sha256(raw).hexdigest(),
         dstar=dstar_refs,
         codecs=codec_refs,
     )
@@ -176,12 +175,11 @@ def build_baseline(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--recording", type=Path, default=DEFAULT_RECORDING)
     parser.add_argument("--output", type=Path, default=DEFAULT_BASELINE_PATH)
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--uvquality", type=int, default=DEFAULT_UVQUALITY)
     args = parser.parse_args()
-    report = build_baseline(args.recording, seed=args.seed, uvquality=args.uvquality)
+    report = build_baseline(seed=args.seed, uvquality=args.uvquality)
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(f"Wrote {args.output}")
 

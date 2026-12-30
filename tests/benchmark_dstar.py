@@ -1,4 +1,4 @@
-"""Replay a D-STAR AMBE recording and measure per-frame latency."""
+"""Replay generated or recorded D-STAR frames and measure per-frame latency."""
 
 from __future__ import annotations
 
@@ -13,10 +13,28 @@ from statistics import median
 from time import perf_counter_ns
 from typing import Any
 
-from pymbelib import Ambe2400Decoder
+from pymbelib import Ambe2400Decoder, pack_ambe3600x2400_frame, pack_dstar_bytes
 from pymbelib.ambe.dstar import DSTAR_FRAME_BYTES
 
-DEFAULT_RECORDING = Path(__file__).with_name("data") / "en_GB.ambe"
+
+def generate_dstar_stream() -> bytes:
+    """Sweep all voice pitch indices in both directions, pausing at each turn."""
+    stream = bytearray()
+    for i in range(2500):
+        sweep, pitch = divmod(i, 125)
+        if pitch == 124:
+            bits = [0] * 49  # Null frame.
+        else:
+            if sweep % 2:
+                pitch = 123 - pitch
+            # Stable gain, voicing and spectral variation independent of the decoder RNG.
+            word = hashlib.sha256(f"dstar-{i}".encode()).digest()
+            bits = [int(b) for b in f"{int.from_bytes(word[:7], 'big'):056b}"[:49]]
+        bits[:6] = [int(b) for b in f"{pitch >> 1:06b}"]
+        bits[48] = pitch & 1
+        bits[24] = 0  # Reserved for C1 parity.
+        stream.extend(pack_dstar_bytes(pack_ambe3600x2400_frame(bits)))
+    return bytes(stream)
 
 
 def split_frames(data: bytes) -> list[bytes]:
@@ -72,7 +90,7 @@ def replay(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("recording", type=Path, nargs="?", default=DEFAULT_RECORDING)
+    parser.add_argument("recording", type=Path, nargs="?", help="optional local AMBE file")
     parser.add_argument(
         "--drop-every",
         type=int,
@@ -89,7 +107,7 @@ def main() -> None:
     args = parser.parse_args()
     if args.drop_every and args.drop_every < 5:
         parser.error("drop interval must be at least 5")
-    raw = args.recording.read_bytes()
+    raw = args.recording.read_bytes() if args.recording else generate_dstar_stream()
     frames = split_frames(raw)
     stats = replay(
         frames,

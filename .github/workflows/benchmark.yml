@@ -64,9 +64,18 @@ jobs:
       - name: Run candidate correctness & numerical regression tests
         env:
           PYTHONPATH: candidate/src
-          CI: "true"
         run: |
           python -m pytest -v candidate/tests/test_benchmarks.py candidate/tests/test_decode_regression.py candidate/tests/test_ecc.py candidate/tests/test_mbe.py
+
+      - name: Generate identical D-STAR input for both decoders
+        env:
+          PYTHONPATH: candidate/src:candidate/tests
+        run: |
+          python - <<'PYTHON'
+          from pathlib import Path
+          from benchmark_dstar import generate_dstar_stream
+          Path("dstar.ambe").write_bytes(generate_dstar_stream())
+          PYTHON
 
       - name: Benchmark baseline (isolated process)
         env:
@@ -74,7 +83,7 @@ jobs:
         run: |
           python candidate/tests/benchmark_decode.py --rounds 5 --cycles 25 --json reports/baseline_decode.json
           python candidate/tests/benchmark_ecc.py --rounds 5 --words 200 --json reports/baseline_ecc.json
-          python candidate/tests/benchmark_dstar.py candidate/tests/data/en_GB.ambe --json reports/baseline_dstar.json
+          python candidate/tests/benchmark_dstar.py dstar.ambe --json reports/baseline_dstar.json
           python candidate/tests/benchmark_memory.py --instances 1 4 --frames 2000 --sample-every 500 --json reports/baseline_memory.json
 
       - name: Benchmark candidate (isolated process)
@@ -83,7 +92,7 @@ jobs:
         run: |
           python candidate/tests/benchmark_decode.py --rounds 5 --cycles 25 --json reports/candidate_decode.json
           python candidate/tests/benchmark_ecc.py --rounds 5 --words 200 --json reports/candidate_ecc.json
-          python candidate/tests/benchmark_dstar.py candidate/tests/data/en_GB.ambe --json reports/candidate_dstar.json
+          python candidate/tests/benchmark_dstar.py dstar.ambe --json reports/candidate_dstar.json
           python candidate/tests/benchmark_memory.py --instances 1 4 --frames 2000 --sample-every 500 --json reports/candidate_memory.json
 
       - name: Compare reports and write Job Summary

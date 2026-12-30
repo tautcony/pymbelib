@@ -26,3 +26,6 @@ htmlcov/
 Thumbs.db
 .vscode/
 .idea/
+
+# Local radio recordings for optional benchmarks
+/.recordings/

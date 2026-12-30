@@ -6,13 +6,12 @@ from collections.abc import Sequence
 import hashlib
 import json
 import math
-import os
 from typing import Any
 
 import pytest
 
 from benchmark_decode import CODECS
-from benchmark_dstar import DEFAULT_RECORDING, split_frames
+from benchmark_dstar import generate_dstar_stream, split_frames
 from generate_regression_digests import (
     DEFAULT_BASELINE_PATH,
     REGRESSION_SCENARIOS,
@@ -20,8 +19,6 @@ from generate_regression_digests import (
     digest_codec_scenario,
     digest_dstar_stream,
 )
-
-EXPECTED_RECORDING_SHA256 = "0ed9c1317e4e222597d28f293bed91c43b529aefae75dbb2385d69521209a569"
 
 
 def compare_sample_streams(
@@ -84,20 +81,14 @@ def test_codec_numerical_regression_against_baseline() -> None:
                 _assert_regression(key, actual, expected)
 
 
-@pytest.mark.skipif(
-    not DEFAULT_RECORDING.exists() and not os.environ.get("CI"),
-    reason="Checkout-only D-STAR recording",
-)
 @pytest.mark.parametrize("drop_every", [0, 50])
 @pytest.mark.parametrize("phase_correction", [True, False])
-def test_full_dstar_recording_regression(drop_every: int, phase_correction: bool) -> None:
-    assert DEFAULT_RECORDING.exists(), f"Missing required recording: {DEFAULT_RECORDING}"
-    raw = DEFAULT_RECORDING.read_bytes()
-    assert hashlib.sha256(raw).hexdigest() == EXPECTED_RECORDING_SHA256
-    frames = split_frames(raw)
-    assert len(frames) == 2444
-
+def test_dstar_stream_regression(drop_every: int, phase_correction: bool) -> None:
     baseline = _load_baseline()
+    raw = generate_dstar_stream()
+    assert hashlib.sha256(raw).hexdigest() == baseline["dstar_input_sha256"]
+    frames = split_frames(raw)
+    assert len(frames) == 2500
     dstar_refs = baseline["dstar"]
     assert isinstance(dstar_refs, dict)
     key = f"drop{drop_every}_phase{'on' if phase_correction else 'off'}"
@@ -110,7 +101,7 @@ def test_full_dstar_recording_regression(drop_every: int, phase_correction: bool
         uvquality=int(baseline["uvquality"]),  # type: ignore[call-overload]
     )
     if drop_every == 50:
-        assert actual["statuses"] == {"====R": 144, "====RM": 48, "ok": 2252}
+        assert actual["statuses"] == {"====R": 150, "====RM": 50, "ok": 2300}
     _assert_regression(key, actual, expected)
 
 

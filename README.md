@@ -232,20 +232,21 @@ error cases. The flipped data bit has reliability 32 and all others have
 reliability 255. Use profiling to identify hotspots. Instrumentation adds
 overhead, so collect baseline timings separately.
 
-### Recorded D-STAR speech
+### D-STAR stream replay
 
-Supply consecutive 9-byte D-STAR voice frames, optionally prefixed with
-the four ASCII bytes `AMBE`. A sample is the
-[DStarGateway English announcement file](https://github.com/g4klx/DStarGateway/blob/03b16eaac33afcbff691edc3cbc64af5f589f9c7/Data/en_GB.ambe).
-The checkout includes this [test fixture](tests/data/README.md). Pass a path
-to use a different recording. Python distributions exclude the fixture.
+The benchmark and regression tests generate the same 2,500 D-STAR frames
+locally. The stream sweeps the 124 voice pitch indices in both directions,
+with a null frame after each sweep. The remaining voice parameters vary
+deterministically by frame index. Pass a local file of consecutive 9-byte
+frames with an optional ASCII `AMBE` header to replay recorded speech.
+See [optional recording checks](tests/data/README.md) for local capture tests.
 
 ```bash
 python tests/benchmark_dstar.py
 python tests/benchmark_dstar.py --drop-every 50
 ```
 
-Replay includes the first frame and excludes disk I/O. It reports per-frame
+Replay includes the first frame and excludes input generation and disk I/O. It reports per-frame
 median, p95, maximum, frames exceeding 20 ms and decoder status counts.
 The second command replaces the last four frames of each 50-frame block
 with high-error payloads to exercise repeat, mute and recovery. These
@@ -258,7 +259,7 @@ substitutions bypass channel decoding and affect throughput.
 python tests/benchmark_decode.py --rounds 1 --cycles 1 --codec ambe2400
 # Full paired run (schema v2 JSON)
 python tests/benchmark_decode.py --rounds 9 --cycles 25 --json /tmp/candidate.json
-# Check exact PCM and status digests, plus floating-point RMS against B0
+# Check exact PCM and status digests, plus floating-point RMS against the checked-in baseline
 python -m pytest -v tests/test_decode_regression.py
 # Memory & allocation benchmark (short check vs full 10,000-frame run)
 python tests/benchmark_memory.py --instances 1 4 --frames 200 --sample-every 50 --json /tmp/mem.json

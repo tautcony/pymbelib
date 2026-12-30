@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -11,8 +10,11 @@ import sys
 import pytest
 
 from benchmark_decode import CODECS, NOISY_SCENARIOS, build_scenario_inputs, measure
-from benchmark_dstar import DEFAULT_RECORDING, split_frames
+from benchmark_dstar import generate_dstar_stream, split_frames
+from benchmark_reception import voice_bursts
+from benchmark_recordings import extract_dmr, unpack_dmr
 from compare_benchmarks import compare
+from pymbelib import Ambe2450Decoder, pack_ambe3600x2450_frame
 
 
 def test_dstar_recording_boundaries() -> None:
@@ -144,19 +146,40 @@ def test_noisy_scenarios_deterministic_and_active(codec_name: str) -> None:
             assert any("R" in k or "M" in k for k in stats2.status_counts)
 
 
-@pytest.mark.skipif(not DEFAULT_RECORDING.exists(), reason="Checkout-only D-STAR recording")
-def test_recorded_announcements() -> None:
+def test_dstar_pitch_sweep() -> None:
     from pymbelib import Ambe2400Decoder
 
-    data = DEFAULT_RECORDING.read_bytes()
-    assert (
-        hashlib.sha256(data).hexdigest()
-        == "0ed9c1317e4e222597d28f293bed91c43b529aefae75dbb2385d69521209a569"
-    )
-    frames = split_frames(data)
-    assert len(frames) == 2444
+    frames = split_frames(generate_dstar_stream())
     decoder = Ambe2400Decoder(seed=52)
-    for frame in frames[:128]:
+    expected = [*range(125), *range(123, -1, -1), 124]
+    for frame, expected_pitch in zip(frames[:250], expected, strict=True):
         result = decoder.decode_dstar_bytes(frame)
+        pitch = (int("".join(map(str, result.bits[:6])), 2) << 1) | result.bits[48]
+        assert pitch == expected_pitch
+        assert result.total_errors == 0
         assert not result.status
         assert len(result.samples) == 160
+
+
+@pytest.mark.parametrize("errors", [0, 6, 7])
+def test_dmr_voice_sync_tolerance(errors: int) -> None:
+    payload = bytes(range(27))
+    word = int.from_bytes(payload, "big")
+    sync = 0x7F7D5DD57DFD ^ ((1 << errors) - 1)
+    burst = ((word >> 108) << 156) | (sync << 108) | (word & ((1 << 108) - 1))
+    raw = burst.to_bytes(33, "big")
+    assert list(voice_bursts(raw)) == ([(108, errors, payload)] if errors <= 6 else [])
+    assert not list(voice_bursts(raw[:-1]))
+
+
+def test_dmr_gateway_interleave() -> None:
+    # Interleaved encoding of the 49-bit test payload below.
+    frame = unpack_dmr(bytes.fromhex("857e727cb1b3e8552d"))
+    result = Ambe2450Decoder(seed=52).decode_frame_f(frame)
+    assert result.total_errors == 0
+    assert result.bits == [int(b) for b in f"{0x123456789ABCD:049b}"]
+    assert pack_ambe3600x2450_frame(result.bits) == frame
+    with pytest.raises(ValueError):
+        unpack_dmr(bytes(8))
+    with pytest.raises(ValueError):
+        list(extract_dmr(bytes(48000)))

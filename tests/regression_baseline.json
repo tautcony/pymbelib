@@ -1,47 +1,47 @@
 {
-  "baseline_commit": "65e870f9bf1118ecd88e8ca1884c4bae44b514ef",
+  "baseline_commit": "e9ee255211b7accf2976cd81ccd05934db9b0c7a",
   "seed": 52,
   "uvquality": 3,
-  "recording_sha256": "0ed9c1317e4e222597d28f293bed91c43b529aefae75dbb2385d69521209a569",
+  "dstar_input_sha256": "a813b564eac5cd38739a9c066a8b5e08bfe1aa9e536a733e67a44063cda78405",
   "dstar": {
     "drop0_phaseon": {
-      "frames": 2444,
-      "pcm_sha256": "419741cad120f5afc8259ff66e65451605ea508b5b02846a8ae9465fa7990d79",
-      "float_rms": 149.20516619938644,
-      "meta_sha256": "b4ed97f2d65f525ff776901619b302be7413cb617edb2178a15879313d2447bc",
+      "frames": 2500,
+      "pcm_sha256": "596d17e22e5e4d1d7d51ed0ca7b16c9a0e05d0248a556aeb7eb3ae0916982d45",
+      "float_rms": 139.03699429728456,
+      "meta_sha256": "f167dc9a80bafbea6218ccb4fac871e50ddba0929ebc55f3612c3b0c70c70596",
       "statuses": {
-        "ok": 2444
+        "ok": 2500
       }
     },
     "drop0_phaseoff": {
-      "frames": 2444,
-      "pcm_sha256": "3711690e81e46b223ff0e13097d54e64ab66562ba8bbeaadbbd22e55c012f45e",
-      "float_rms": 149.58635315121612,
-      "meta_sha256": "b4ed97f2d65f525ff776901619b302be7413cb617edb2178a15879313d2447bc",
+      "frames": 2500,
+      "pcm_sha256": "b1ab77ea99860d1020ab58f1704d3b2c642341fd65cb9d05de386fd9b63ca32d",
+      "float_rms": 140.88748865478044,
+      "meta_sha256": "f167dc9a80bafbea6218ccb4fac871e50ddba0929ebc55f3612c3b0c70c70596",
       "statuses": {
-        "ok": 2444
+        "ok": 2500
       }
     },
     "drop50_phaseon": {
-      "frames": 2444,
-      "pcm_sha256": "e203b91cf8bbd64ac15e4a0054580a3a4e616b4a99883715c87801c873749cbd",
-      "float_rms": 108.74558397372594,
-      "meta_sha256": "c0a3480130b7a9878e27cd6f0a92f8d667b40ddd46b03722bfb5627076632441",
+      "frames": 2500,
+      "pcm_sha256": "69208f9e971ada00a4bd1ad63135401b61f1440843dd8a1770503aa7eba18069",
+      "float_rms": 141.08952779896921,
+      "meta_sha256": "cda1d61a4d33f78229a7e40d44a4a41b1a957cb9033749dc68d7e7aa697a0aa5",
       "statuses": {
-        "====R": 144,
-        "====RM": 48,
-        "ok": 2252
+        "====R": 150,
+        "====RM": 50,
+        "ok": 2300
       }
     },
     "drop50_phaseoff": {
-      "frames": 2444,
-      "pcm_sha256": "0560bd1dd9b4e9c2bde8aaa88640c4bdadaead2c9827a8b2dc09064276404945",
-      "float_rms": 108.86628769280408,
-      "meta_sha256": "c0a3480130b7a9878e27cd6f0a92f8d667b40ddd46b03722bfb5627076632441",
+      "frames": 2500,
+      "pcm_sha256": "df9e211b8366ba5c1d0dfd38274531106e2b04432cab7f934e5039997b8b1b67",
+      "float_rms": 138.62858740756295,
+      "meta_sha256": "cda1d61a4d33f78229a7e40d44a4a41b1a957cb9033749dc68d7e7aa697a0aa5",
       "statuses": {
-        "====R": 144,
-        "====RM": 48,
-        "ok": 2252
+        "====R": 150,
+        "====RM": 50,
+        "ok": 2300
       }
     }
   },
